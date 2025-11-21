@@ -1,14 +1,14 @@
 # Tugas Besar Sistem Paralel dan Terdistribusi 2025
 
-# [Nama Kelompok] - [Kelas]
+# barracuda - K03
 
 ## Anggota Kelompok
 
-| Nama           | NIM        |
-|----------------|------------|
-|    Anggota 1            |   NIM 1         |
-|    Anggota 2            |   NIM 2         |
-|    Anggota 3            |   NIM 3         |
+| Nama                      | NIM      |
+|---------------------------|----------|
+| Ahmad Wafi Idzharulhaqq   | 13523131 |
+| Muhamad Nazih Najmudin    | 13523144 |
+| Lukas Raja Agripa         | 13523158 |
 
 ## Status Fitur
 <p>Note: status bisa (selesai, setengah jadi, blm selesai)</p><br/>

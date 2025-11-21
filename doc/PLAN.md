@@ -1,0 +1,87 @@
+# Struktur Repositori
+
+```bash
+raft-simulator/
+├── Cargo.toml                      # Workspace definition
+├── proto/
+│   └── raft.proto                  # Definisi gRPC (RequestVote, AppendEntries, dsb)
+├── crates/
+│   ├── common/                     # Shared Types & DTOs
+│   │   ├── src/
+│   │   │   ├── lib.rs
+│   │   │   ├── dto.rs              # Struct untuk REST API (Client <-> Server)
+│   │   │   └── events.rs           # Struct untuk Monitoring Stream (Server -> Manager)
+│   │   └── test/
+│   ├── client/                     # CLI Tool
+│   │   ├── src/
+│   │   │   ├── main.rs
+│   │   │   ├── http_client.rs      # Logika request & auto-redirect
+│   │   │   └── repl.rs             # Read-Eval-Print Loop UI
+│   │   └── test/
+│   ├── manager/                    # TUI Visualizer & Docker Orchestrator
+│   │   ├── src/
+│   │   │   ├── main.rs
+│   │   │   ├── docker_ops.rs       # Wrapper Bollard (Docker API)
+│   │   │   ├── monitor.rs          # TCP Client listener
+│   │   │   └── ui/                 # Modul TUI (Ratatui)
+│   │   │       ├── mod.rs
+│   │   │       ├── app.rs          # State management UI
+│   │   │       └── widgets.rs      # Komponen gambar
+│   │   └── test/
+│   └── server/                     # Raft Node Implementation
+│       ├── src/
+│       │   ├── main.rs             # Setup Tokio, Chaos, & Service Spawning
+│       │   ├── config.rs           # Args parsing & Env vars
+│       │   ├── error.rs            # Custom Server Errors
+│       │   ├── core/               # State & Node Definition
+│       │   │   ├── mod.rs
+│       │   │   ├── node.rs         # Struct Utama Node
+│       │   │   ├── state.rs        # Enum Role, Term, Volatile State
+│       │   │   └── timer.rs        # Mengelola Tick Heartbeat & Timeout Election
+│       │   ├── storage/            # Persistence Layer
+│       │   │   ├── mod.rs
+│       │   │   ├── log_store.rs    # Raft Log (Append-only)
+│       │   │   └── machine.rs      # State Machine (KV Store)
+│       │   ├── consensus/          # Raft Algorithms
+│       │   │   ├── mod.rs
+│       │   │   ├── election.rs     # Timeout & Voting Logic
+│       │   │   ├── replication.rs  # Log Replication & Commit Logic
+│       │   │   └── membership.rs   # Logika Membership request
+│       │   ├── network/            # Communication Interfaces
+│       │   │   ├── mod.rs
+│       │   │   ├── grpc.rs         # Internal (Raft)
+│       │   │   ├── rest.rs         # External (Client)
+│       │   │   └── streaming.rs    # Monitoring (Visualizer)
+│       │   └── utils/
+│       │       └── chaos.rs        # Wrapper `tc` command
+│       └── test/
+└── docker-compose.yml
+```
+
+# Milestones
+
+## Milestone 1
+Buat Todo Todo:
+- arsitektur, rencana interaksi antar komponen sudah matang
+- fungsi, parameter, struct, trait, dsb. sudah terdefinisi dengan jelas
+- Todo Todo sudah dibuat
+
+## Milestone 2
+Buat koneksi interaksi minimal:
+- client-server: harus sudah selesai dibuat, termasuk skema redirecting
+- server-server: at least bisa ping, heartbeat, dan test RPC
+- server-manager: at least sudah bisa ping, dan real-time observernya jalan (minimal bisa menampilkan lognya server)
+- docker untuk menjalankan server sudah siap
+di titik ini, komunikasi interaksi client-server-manager tidak boleh diubah
+
+## Milestone 3
+Implementasi raft:
+- sudah selesai semua
+- bonus sudah selesai beberapa
+Implementasi manager:
+- sudah selesai semua
+- tampilan sudah oke
+
+## Milsetone 4
+Laporan:
+- laporan selesai dengan rapih dan tuntas

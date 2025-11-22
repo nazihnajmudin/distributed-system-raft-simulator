@@ -58,15 +58,37 @@ raft-simulator/
 └── docker-compose.yml
 ```
 
+# Pembagian Tugas:
+
+1. **Data and Network**
+- client-server rest API
+- server-server gRPC
+- server-server heartbeat
+- format message
+- storage and log
+
+2. **Raft Logic**
+- consensus logic: election, replication
+- membership change react: apa yang dilakukan node ketika baru bangun
+- leader-follower scheme: kalau ada request ke follower, tolak dan kasih address leader. 
+
+3. **Client and Manager**
+- client CLI, redirection logic
+- manager-servers connection
+- setup docker
+- manager TUI
+- membership change manipulation: add/remove node, activate/deactivate node
+
+
 # Milestones
 
-## Milestone 1
+## Milestone 1 (4 hari)
 Buat Todo Todo:
 - arsitektur, rencana interaksi antar komponen sudah matang
 - fungsi, parameter, struct, trait, dsb. sudah terdefinisi dengan jelas
 - Todo Todo sudah dibuat
 
-## Milestone 2
+## Milestone 2 (7 hari)
 Buat koneksi interaksi minimal:
 - client-server: harus sudah selesai dibuat, termasuk skema redirecting
 - server-server: at least bisa ping, heartbeat, dan test RPC
@@ -74,7 +96,7 @@ Buat koneksi interaksi minimal:
 - docker untuk menjalankan server sudah siap
 di titik ini, komunikasi interaksi client-server-manager tidak boleh diubah
 
-## Milestone 3
+## Milestone 3 (7 hari)
 Implementasi raft:
 - sudah selesai semua
 - bonus sudah selesai beberapa
@@ -82,6 +104,6 @@ Implementasi manager:
 - sudah selesai semua
 - tampilan sudah oke
 
-## Milsetone 4
+## Milsetone 4 (2 hari)
 Laporan:
 - laporan selesai dengan rapih dan tuntas

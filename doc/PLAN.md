@@ -58,21 +58,21 @@ raft-simulator/
 └── docker-compose.yml
 ```
 
-# Pembagian Tugas:
+# Pembagian Tugas Role:
 
-1. **Data and Network**
+## A. Data and Network
 - client-server rest API
-- server-server gRPC
-- server-server heartbeat
-- format message
-- storage and log
+- server-server gRPC !!!
+- server-server heartbeat !!!
+- format message !!!
+- storage and log !!!
 
-2. **Raft Logic**
+## B. Raft Logic
 - consensus logic: election, replication
 - membership change react: apa yang dilakukan node ketika baru bangun
 - leader-follower scheme: kalau ada request ke follower, tolak dan kasih address leader. 
 
-3. **Client and Manager**
+## C. Client and Manager
 - client CLI, redirection logic
 - manager-servers connection
 - setup docker

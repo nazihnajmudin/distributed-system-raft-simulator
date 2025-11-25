@@ -50,6 +50,7 @@ raft-simulator/
 │       │   ├── network/            # Communication Interfaces
 │       │   │   ├── mod.rs
 │       │   │   ├── grpc.rs         # Internal (Raft)
+│       │   │   ├── udp.rs          # Internal Heartbeat (Raft)
 │       │   │   ├── rest.rs         # External (Client)
 │       │   │   └── streaming.rs    # Monitoring (Visualizer)
 │       │   └── utils/
@@ -60,19 +61,19 @@ raft-simulator/
 
 # Pembagian Tugas Role:
 
-## A. Data and Network
+## A. Data and Network (Wafi)
 - client-server rest API
 - server-server gRPC !!!
 - server-server heartbeat !!!
 - format message !!!
 - storage and log !!!
 
-## B. Raft Logic
+## B. Raft Logic (Nazih)
 - consensus logic: election, replication
 - membership change react: apa yang dilakukan node ketika baru bangun
 - leader-follower scheme: kalau ada request ke follower, tolak dan kasih address leader. 
 
-## C. Client and Manager
+## C. Client and Manager (king Lukas)
 - client CLI, redirection logic
 - manager-servers connection
 - setup docker

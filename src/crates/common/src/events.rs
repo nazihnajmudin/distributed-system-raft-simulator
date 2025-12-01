@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EventType {
     Log,            // Text log biasa
     StateChange,    // Perubahan Role/Term
@@ -11,7 +11,7 @@ pub enum EventType {
 /**
  * Struktur data yang dikirim via TCP Stream dari Node ke Manager
  */
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorEvent {
     /// Unix timestamp dalam milidetik
     pub timestamp: u64, 

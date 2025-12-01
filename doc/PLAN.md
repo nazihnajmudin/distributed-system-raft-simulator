@@ -76,13 +76,12 @@ raft-simulator/
 - membership change react: apa yang dilakukan node ketika baru bangun
 - leader-follower scheme: kalau ada request ke follower, tolak dan kasih address leader. 
 
-## C. Client and Manager (king Lukas)
+## C. Client and Manager (Lukas)
 - client CLI, redirection logic
 - manager-servers connection
 - setup docker
 - manager TUI
 - membership change manipulation: add/remove node, activate/deactivate node
-
 
 # Milestones
 

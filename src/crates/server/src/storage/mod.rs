@@ -1,7 +1,6 @@
 pub mod sled_store;
 
 use anyhow::Result;
-use crate::core::state::RaftTerm;
 
 /**
  * Interface untuk Persistence Layer

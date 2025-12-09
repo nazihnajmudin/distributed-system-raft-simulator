@@ -1,5 +1,6 @@
 use anyhow::Result;
-use crate::proto::{VoteRequest, VoteResponse};
+
+use crate::network::grpc::raft::{VoteRequest, VoteResponse};
 
 /**
  * Trait untuk menangani logika Pemilihan Leader (Election)

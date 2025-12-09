@@ -3,8 +3,9 @@
  */
 use tonic::{Request, Response, Status};
 
-// use crate::proto::raft_service_server::RaftService;
-// use crate::proto::{VoteRequest, VoteResponse, ...};
+pub mod raft {
+    tonic::include_proto!("raft");
+}
 
 pub struct RaftGrpcImpl {
     // Reference ke Core Node logic

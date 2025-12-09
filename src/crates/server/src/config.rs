@@ -19,7 +19,7 @@ pub struct Config {
 impl Config {
     /// Memuat konfigurasi dari Environment Variables
     pub fn load() -> Self {
-        Self {
+        return Self {
             // Peers dipisahkan koma, misal: "node-2:50051,node-3:50051"
             peers: env::var("RAFT_PEERS")
                 .unwrap_or_default()

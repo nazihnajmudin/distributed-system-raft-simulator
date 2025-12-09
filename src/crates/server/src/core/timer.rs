@@ -1,4 +1,5 @@
 use std::time::Duration;
+use rand::Rng;
 use tokio::time::Instant;
 
 /**
@@ -27,22 +28,39 @@ pub struct TimerImpl {
     next_heartbeat_time: Instant,
 }
 
+impl TimerImpl {
+    pub fn new(min_election: u64, max_election: u64, heartbeat: u64) -> Self {
+        let mut timer = Self {
+            election_interval_range: (min_election, max_election),
+            heartbeat_interval: heartbeat,
+            // Inisialisasi awal dengan waktu sekarang agar tidak langsung trigger
+            next_election_time: Instant::now() + Duration::from_millis(max_election),
+            next_heartbeat_time: Instant::now() + Duration::from_millis(heartbeat),
+        };
+        // Reset agar dapat nilai random pertama
+        timer.reset_election_timer();
+        return timer;
+    }
+}
+
 impl RaftTimer for TimerImpl {
     fn reset_election_timer(&mut self) {
         // Logic: rng.gen_range(...) + Instant::now()
-        todo!()
+        let (min, max) = self.election_interval_range;
+        let random_ms = rand::thread_rng().gen_range(min..=max);
+        self.next_election_time = Instant::now() + Duration::from_millis(random_ms);
     }
 
     fn election_expired(&self) -> bool {
-        Instant::now() >= self.next_election_time
+        return Instant::now() >= self.next_election_time;
     }
 
     fn reset_heartbeat_timer(&mut self) {
         // Logic: interval + Instant::now()
-        todo!()
+        self.next_heartbeat_time = Instant::now() + Duration::from_millis(self.heartbeat_interval);
     }
 
     fn heartbeat_expired(&self) -> bool {
-        Instant::now() >= self.next_heartbeat_time
+        return Instant::now() >= self.next_heartbeat_time;
     }
 }

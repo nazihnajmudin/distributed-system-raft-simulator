@@ -38,6 +38,6 @@ impl std::error::Error for RaftError {}
 /// Memudahkan konversi dari anyhow/IO error ke StorageError
 impl From<anyhow::Error> for RaftError {
     fn from(e: anyhow::Error) -> Self {
-        RaftError::StorageError(e.to_string())
+        return RaftError::StorageError(e.to_string());
     }
 }

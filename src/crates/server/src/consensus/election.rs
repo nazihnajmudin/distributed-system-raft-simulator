@@ -33,7 +33,7 @@ pub trait ElectionHandler {
      * Logic ketika menerima respons vote dari peer
      * Jika mayoritas tercapai -> Become Leader
      */
-    async fn on_vote_response(&self, peer_id: String, response: VoteResponse) -> Result<()>;
+    async fn on_vote_response(&self, peer_id: u64, response: VoteResponse) -> Result<()>;
 }
 
 #[async_trait]
@@ -42,27 +42,63 @@ impl ElectionHandler for RaftNode {
     async fn start_election(&self) -> Result<()> {
         let mut state = self.state.lock().await;
 
-        // 1. Transisi ke Candidate
+        // 1. Ubah Role & Increment Term
         state.role = RaftRole::Candidate;
-
-        // 2. Increment Term
         state.current_term += 1;
+        state.voted_for = Some(self.id);
+        
+        // 2. Reset Vote Counter & Vote diri sendiri
+        state.votes_received.clear();
+        state.votes_received.insert(self.id);
 
-        // 3. Vote diri sendiri
-        state.voted_for = Some(self.id.clone());
-
-        // 4. Persist State
+        // 3. Persist State
         self.storage.set_term(state.current_term)?;
         self.storage.set_voted_for(Some(self.id.clone()))?;
         println!("Node {} memulai election di Term {}", self.id, state.current_term);
 
-        // 5. Reset Election Timer
+        // 4. Reset Election Timer
         let mut timer = self.timer.lock().await;
         timer.reset_election_timer();
 
-        // 6. Broadcast RequestVote (placeholder)
-        // foreach peer in peers:
-        //  send_request_vote(peer, term, last_log_index, last_log_term)
+        // Drop lock sebelum IO/Async calls
+        drop(state);
+
+        // Data snapshot untuk dikirim (hindari lock dalam loop async)
+        let term = state.current_term;
+        let candidate_id = self.id;
+        let last_log_index = self.storage.last_log_index()?;
+        let last_log_term = self.get_log_term(last_log_index)?; 
+
+        // 6. Broadcast Vote Request
+        for (peer_id, client) in &self.peers {
+            let mut client = client.clone();
+            let peer_id = *peer_id;
+            
+            let request = VoteRequest {
+                term,
+                candidate_id,
+                last_log_index,
+                last_log_term,
+            };
+
+            // TODO:
+            // Kita butuh clone Arc node agar bisa dipanggil dalam tokio spawn
+            // Tapi karena method ini &self, agak tricky.
+            // Solusi: Kita spawn task yang hanya kirim request, lalu hasilnya dikirim via channel 
+            // ATAU (simplifikasi untuk sekarang): Kita print response dulu.
+            // Di implementasi production, hasil response akan dimasukkan ke mpsc channel 'events'.
+            
+            tokio::spawn(async move {
+                match client.send_vote_request(request).await {
+                    Ok(resp) => {
+                        println!("Dapat VoteResponse dari {}: Granted={}", peer_id, resp.vote_granted);
+                        // TODO: Panggil self.on_vote_response(...)
+                        // Ini butuh arsitektur Message Passing (Event Loop) di run()
+                    },
+                    Err(e) => println!("Gagal request vote ke {}: {}", peer_id, e),
+                }
+            });
+        }
 
         return  Ok(());
     }
@@ -84,6 +120,7 @@ impl ElectionHandler for RaftNode {
             state.current_term = request.term;
             state.role = RaftRole::Follower;
             state.voted_for = None;
+            state.votes_received.clear();
             state.leader_id = None;
 
             // Persist
@@ -137,14 +174,20 @@ impl ElectionHandler for RaftNode {
 
     }
 
-    async fn on_vote_response(&self, _peer_id:String, response:VoteResponse) -> Result<()> {
+    async fn on_vote_response(&self, peer_id:u64, response:VoteResponse) -> Result<()> {
         let mut state = self.state.lock().await;
 
+        // Ignore jika term lama
+        if response.term < state.current_term {
+            return Ok(());
+        }
+        
         // Jika response term > current term -> berarti ketinggalan -> jadi follower
         if response.term > state.current_term {
             state.current_term = response.term;
             state.role = RaftRole::Follower;
             state.voted_for = None;
+            state.votes_received.clear();
             state.leader_id = None;
 
             // Persist
@@ -155,30 +198,31 @@ impl ElectionHandler for RaftNode {
 
         // Jika vote diterima dan kita masih Candidate
         if state.role == RaftRole::Candidate && response.vote_granted {
-            // TODO: Hitung quorum
-            // if votes > total_peers / 2 {
-            //     become_leader(&mut state);
-            //
+            state.votes_received.insert(peer_id);
+            
+            // Total peers di cluster + diri sendiri
+            let cluster_size = state.peers.len() + 1; 
+            let total_votes = state.votes_received.len();
+            let quorum = (cluster_size / 2) + 1;
+
+            println!("Node {} dapat vote dari {}. Total: {}/{}", self.id, peer_id, total_votes, cluster_size);
+
+            if total_votes >= quorum {
+                println!("Node {} MENANG ELECTION! Menjadi LEADER Term {}", self.id, state.current_term);
+                state.role = RaftRole::Leader;
+                
+                // Init Volatile State Leader
+                let last_idx = self.storage.last_log_index()?;
+                for peer in &state.peers {
+                    state.next_index.insert(*peer, last_idx + 1);
+                    state.match_index.insert(*peer, 0);
+                }
+
+                // TODO: Trigger Heartbeat segera (akan dilakukan di run loop tick berikutnya atau panggil handler replication)
+                // self.send_append_entries().await?; 
+            }
         }
 
         return Ok(());
-    }
-}
-
-// Helper private methods untuk RaftNode
-impl RaftNode {
-    /// Mengambil Term dari log pada index tertentu
-    fn get_log_term(&self, index: u64) -> Result<u64> {
-        if index == 0 {
-            return Ok(0);
-        }
-        
-        match self.storage.get_log(index)? {
-            Some(bytes) => {
-                let entry = LogEntry::decode(&bytes[..])?;
-                Ok(entry.term)
-            }
-            None => Ok(0), // Error kalau index > 0 tapi log gak ada
-        }
     }
 }

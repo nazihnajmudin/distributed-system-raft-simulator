@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use prost::Message;
 use tokio::sync::Mutex;
 use crate::config::Config;
 use crate::core::timer::{RaftTimer, TimerImpl};
 use crate::network::grpc::client::RaftClient;
+use crate::network::grpc::raft_proto::LogEntry;
+use crate::consensus::election::ElectionHandler;
 use crate::storage::StorageEngine;
 use crate::core::state::{RaftState};
 use anyhow::Result;
@@ -96,19 +99,59 @@ impl RaftNode {
     /// Loop utama node (Tick timer, process events)
     /// Akan dijalankan di tokio task terpisah
     pub async fn run(&self) -> Result<()> {
-        // Loop utama ini akan diisi nanti setelah network layer siap.
-        // Logikanya akan seperti ini:
-        // loop {
-        //   check_timers();
-        //   process_incoming_rpc();
-        //   process_client_request();
-        // }
+        println!("Node {} running...", self.id);
         
-        println!("Node {} berjalan di {}", self.id, self.grpc_addr);
-        
-        // Placeholder agar loop tidak exit langsung saat test
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            // 1. Cek Timer
+            {
+                let mut timer = self.timer.lock().await;
+                let state = self.state.lock().await;
+
+                if state.is_leader() {
+                    if timer.heartbeat_expired() {
+                        timer.reset_heartbeat_timer();
+                        drop(state); // Drop lock sebelum async call
+                        drop(timer);
+                        
+                        // TODO: Panggil self.send_append_entries() (Replication)
+                        // println!("Node {} send heartbeat...", self.id);
+                    }
+                } else {
+                    if timer.election_expired() {
+                        println!("Node {} Election Timeout! Starting election...", self.id);
+                        timer.reset_election_timer(); // Reset dulu biar gak spam
+                        drop(state);
+                        drop(timer);
+
+                        // Start Election
+                        let node_clone = self.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = node_clone.start_election().await {
+                                println!("Error starting election: {}", e);
+                            }
+                        });
+                    }
+                }
+            }
+
+            // Sleep sebentar untuk memberi nafas CPU
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Helper: Ambil term dari log pada index X (untuk validasi VoteRequest)
+    pub fn get_log_term(&self, index: u64) -> Result<u64> {
+        if index == 0 { return Ok(0); }
+        
+        match self.storage.get_log(index)? {
+            Some(bytes) => {
+                // Decode LogEntry manual karena StorageEngine mengembalikan raw bytes
+                match LogEntry::decode(&bytes[..]) {
+                    Ok(entry) => Ok(entry.term),
+                    Err(_) => Ok(0), // Corrupt log?
+                }
+            }
+            None => Ok(0),
         }
     }
 }

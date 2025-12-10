@@ -39,6 +39,12 @@ pub struct RaftState {
     /// Daftar alamat/ID peers dalam cluster
     pub peers: HashSet<u64>,
 
+    /** 
+     * Volatile (Candidate Only)
+     */
+    /// Set ID node yang memberikan vote pada term ini
+    pub votes_received: HashSet<u64>, 
+
     /**
      * Volatile State (Leader Only)
      */
@@ -71,6 +77,7 @@ impl RaftState {
             role: RaftRole::Follower,
             leader_id: None,
             peers,
+            votes_received: HashSet::new(),
             next_index,
             match_index,
         }

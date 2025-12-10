@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::network::grpc::raft::{AppendEntriesRequest, AppendEntriesResponse};
+use crate::network::grpc::raft_proto::{AppendEntriesRequest, AppendEntriesResponse};
 
 /**
  * Trait untuk menangani Replikasi Log dan Heartbeat

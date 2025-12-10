@@ -3,8 +3,8 @@
  */
 use tonic::{Request, Response, Status};
 
-pub mod raft {
-    tonic::include_proto!("raft");
+pub mod raft_proto {
+    tonic::include_proto!("raft"); 
 }
 
 pub struct RaftGrpcImpl {

@@ -6,7 +6,7 @@ use tonic::async_trait;
 
 use crate::core::node::RaftNode;
 use crate::core::state::{RaftRole, RaftState};
-use crate::network::grpc::raft::{LogEntry, VoteRequest, VoteResponse};
+use crate::network::grpc::raft_proto::{LogEntry, VoteRequest, VoteResponse};
 
 /**
  * Trait untuk menangani logika Pemilihan Leader (Election)

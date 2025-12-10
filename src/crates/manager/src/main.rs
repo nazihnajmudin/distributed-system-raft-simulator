@@ -15,11 +15,11 @@ use clap::Parser;
 struct ManagerArgs {
     /// Port untuk listen monitoring events dari nodes
     #[arg(short = 'p', long = "port", default_value = "8080")]
-    monitorPort: u16,
+    monitor_port: u16,
     
     /// Docker compose file path untuk manajemen containers
     #[arg(short = 'f', long = "compose-file", default_value = "docker-compose.yml")]
-    composeFile: String,
+    compose_file: String,
     
     /// Mode verbose untuk debugging
     #[arg(short = 'v', long = "verbose")]
@@ -27,19 +27,19 @@ struct ManagerArgs {
     
     /// Prefix nama container nodes untuk docker operations
     #[arg(long = "node-prefix", default_value = "raft-node")]
-    nodePrefix: String,
+    node_prefix: String,
 }
 
 /// Struktur utama Manager yang mengkoordinasikan semua komponen
 pub struct RaftManager {
     /// Docker operations handler untuk container management
-    dockerOps: docker::DockerOps,
+    docker_ops: docker::DockerOps,
     /// Monitor server untuk menerima events dari nodes
-    monitorServer: monitor::MonitorServer,
+    monitor_server: monitor::MonitorServer,
     /// UI application state untuk TUI
-    uiApp: ui::App,
+    ui_app: ui::App,
     /// Channel receiver untuk events dari monitor server
-    eventReceiver: mpsc::Receiver<MonitorEvent>,
+    event_receiver: mpsc::Receiver<MonitorEvent>,
     /// Konfigurasi dari command line arguments
     config: ManagerArgs,
 }
@@ -50,22 +50,22 @@ impl RaftManager {
     /// return: Result berisi instance RaftManager atau error
     pub async fn new(config: ManagerArgs) -> Result<Self> {
         // TODO: 1. Init Docker Client
-        let dockerOps = docker::DockerOps::new(&config.composeFile, &config.nodePrefix).await?;
+        let docker_ops = docker::DockerOps::new(&config.compose_file, &config.node_prefix).await?;
         
         // TODO: Setup channel untuk komunikasi monitor -> UI
-        let (eventSender, eventReceiver) = mpsc::channel::<MonitorEvent>(1000);
+        let (event_sender, event_receiver) = mpsc::channel::<MonitorEvent>(1000);
         
         // TODO: 2. Init Monitor Server
-        let monitorServer = monitor::MonitorServer::new(config.monitorPort, eventSender);
+        let monitor_server = monitor::MonitorServer::new(config.monitor_port, event_sender);
         
         // TODO: 3. Init TUI Loop state
-        let uiApp = ui::App::new(config.verbose);
+        let ui_app = ui::App::new(config.verbose);
         
         Ok(Self {
-            dockerOps,
-            monitorServer,
-            uiApp,
-            eventReceiver,
+            docker_ops,
+            monitor_server,
+            ui_app,
+            event_receiver,
             config,
         })
     }
@@ -74,8 +74,8 @@ impl RaftManager {
     /// return: Result success atau error
     pub async fn run(&mut self) -> Result<()> {
         println!("=== Raft Manager Starting ===");
-        println!("Monitor port: {}", self.config.monitorPort);
-        println!("Docker compose: {}", self.config.composeFile);
+        println!("Monitor port: {}", self.config.monitor_port);
+        println!("Docker compose: {}", self.config.compose_file);
         println!("Verbose mode: {}", self.config.verbose);
         println!();
         
@@ -85,8 +85,8 @@ impl RaftManager {
         // 3. TUI main loop (foreground) - user interface
         
         // Clone references untuk concurrent tasks
-        let monitorTask = {
-            let server = self.monitorServer.clone();
+        let monitor_task = {
+            let server = self.monitor_server.clone();
             tokio::spawn(async move {
                 if let Err(e) = server.run().await {
                     eprintln!("Monitor server error: {}", e);
@@ -96,12 +96,12 @@ impl RaftManager {
         
         // TODO: Main TUI loop - simplified approach
         // For now, just run TUI directly without complex event handling
-        let tuiResult = self.uiApp.runTui(&self.dockerOps).await;
+        let tui_result = self.ui_app.runTui(&self.docker_ops).await;
         
         // Cleanup concurrent tasks ketika TUI selesai
-        monitorTask.abort();
+        monitor_task.abort();
         
-        tuiResult
+        tui_result
     }
 }
 

@@ -17,7 +17,7 @@ struct ClientArgs {
     
     /// Timeout untuk setiap HTTP request dalam detik
     #[arg(short = 't', long = "timeout", default_value = "10")]
-    timeoutSecs: u64,
+    timeout_secs: u64,
     
     /// Mode verbose untuk menampilkan detail request dan response
     #[arg(short = 'v', long = "verbose")]
@@ -39,11 +39,11 @@ async fn main() {
     if args.verbose {
         println!("Konfigurasi Client:");
         println!("  Servers: {:?}", args.servers);
-        println!("  Timeout: {} detik", args.timeoutSecs);
+        println!("  Timeout: {} detik", args.timeout_secs);
         println!("  Verbose: {}", args.verbose);
         println!();
     }
     
     // Start REPL dengan konfigurasi dari command line
-    repl::runRepl(args.servers, args.timeoutSecs, args.verbose).await;
+    repl::run_repl(args.servers, args.timeout_secs, args.verbose).await;
 }

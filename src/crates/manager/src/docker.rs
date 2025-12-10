@@ -14,16 +14,16 @@ pub struct DockerOps {
     /// Docker client untuk API calls
     client: Docker,
     /// Path ke docker-compose file
-    composeFile: String,
+    compose_file: String,
     /// Prefix nama container untuk identifikasi nodes
-    nodePrefix: String,
+    node_prefix: String,
 }
 
 /// Informasi status container node untuk monitoring
 #[derive(Debug, Clone)]
 pub struct NodeStatus {
     /// ID container dari Docker
-    pub containerId: String,
+    pub container_id: String,
     /// Nama container (e.g., "raft-node-1")
     pub name: String,
     /// Status container (running, stopped, etc.)
@@ -39,13 +39,13 @@ impl DockerOps {
     /// param composeFile: Path ke docker-compose.yml untuk cluster setup
     /// param nodePrefix: Prefix nama container nodes (e.g., "raft-node")
     /// return: Result berisi instance DockerOps atau error
-    pub async fn new(composeFile: &str, nodePrefix: &str) -> Result<Self> {
+    pub async fn new(compose_file: &str, node_prefix: &str) -> Result<Self> {
         // TODO: Connect to local docker socket
         let client = Docker::connect_with_local_defaults()?;
         
         // TODO: Validasi docker-compose file exists
-        if !Path::new(composeFile).exists() {
-            return Err(anyhow!("Docker compose file tidak ditemukan: {}", composeFile));
+        if !Path::new(compose_file).exists() {
+            return Err(anyhow!("Docker compose file tidak ditemukan: {}", compose_file));
         }
         
         // TODO: Test connection dengan docker daemon
@@ -53,8 +53,8 @@ impl DockerOps {
         
         Ok(Self {
             client,
-            composeFile: composeFile.to_string(),
-            nodePrefix: nodePrefix.to_string(),
+            compose_file: compose_file.to_string(),
+            node_prefix: node_prefix.to_string(),
         })
     }
 
@@ -63,23 +63,23 @@ impl DockerOps {
      * @param nodeId Nama service/container (e.g., "node-5")
      * return: Result success atau error
      */
-    pub async fn startNode(&self, nodeId: &str) -> Result<()> {
-        let containerName = self.buildContainerName(nodeId);
+    pub async fn start_node(&self, node_id: &str) -> Result<()> {
+        let container_name = self.build_container_name(node_id);
         
         // TODO: Cari container berdasarkan nama
-        let containerId = self.findContainerId(&containerName).await?
-            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", containerName))?;
+        let container_id = self.find_container_id(&container_name).await?
+            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", container_name))?;
             
         // TODO: Start container menggunakan Docker API
         let options: Option<StartContainerOptions<String>> = None;
         
-        match self.client.start_container(&containerId, options).await {
+        match self.client.start_container(&container_id, options).await {
             Ok(_) => {
-                println!("Node {} berhasil dinyalakan", nodeId);
+                println!("Node {} berhasil dinyalakan", node_id);
                 Ok(())
             }
             Err(e) => {
-                Err(anyhow!("Gagal menyalakan node {}: {}", nodeId, e))
+                Err(anyhow!("Gagal menyalakan node {}: {}", node_id, e))
             }
         }
     }
@@ -89,23 +89,23 @@ impl DockerOps {
      * @param nodeId Nama service/container
      * return: Result success atau error
      */
-    pub async fn stopNode(&self, nodeId: &str) -> Result<()> {
-        let containerName = self.buildContainerName(nodeId);
+    pub async fn stop_node(&self, node_id: &str) -> Result<()> {
+        let container_name = self.build_container_name(node_id);
         
         // TODO: Cari container berdasarkan nama
-        let containerId = self.findContainerId(&containerName).await?
-            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", containerName))?;
+        let container_id = self.find_container_id(&container_name).await?
+            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", container_name))?;
             
         // TODO: Stop container dengan grace period
         let options = Some(StopContainerOptions { t: 10 }); // 10 detik grace period
         
-        match self.client.stop_container(&containerId, options).await {
+        match self.client.stop_container(&container_id, options).await {
             Ok(_) => {
-                println!("Node {} berhasil dimatikan", nodeId);
+                println!("Node {} berhasil dimatikan", node_id);
                 Ok(())
             }
             Err(e) => {
-                Err(anyhow!("Gagal mematikan node {}: {}", nodeId, e))
+                Err(anyhow!("Gagal mematikan node {}: {}", node_id, e))
             }
         }
     }
@@ -113,28 +113,28 @@ impl DockerOps {
     /// Restart container node (untuk recovery atau troubleshooting)
     /// param nodeId: Nama service/container
     /// return: Result success atau error
-    pub async fn restartNode(&self, nodeId: &str) -> Result<()> {
-        println!("Merestart node {}", nodeId);
+    pub async fn restart_node(&self, node_id: &str) -> Result<()> {
+        println!("Merestart node {}", node_id);
         
         // TODO: Stop terlebih dahulu
-        if let Err(e) = self.stopNode(nodeId).await {
+        if let Err(e) = self.stop_node(node_id).await {
             // Jika gagal stop, mungkin container sudah mati
-            println!("Gagal stop node {} (mungkin sudah mati): {}", nodeId, e);
+            println!("Gagal stop node {} (mungkin sudah mati): {}", node_id, e);
         }
         
         // TODO: Tunggu sebentar untuk cleanup
         tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
         
         // TODO: Start kembali
-        self.startNode(nodeId).await
+        self.start_node(node_id).await
     }
     
     /// Mendapatkan daftar semua node dan status mereka untuk monitoring
     /// return: Vector berisi informasi status semua nodes
-    pub async fn listNodes(&self) -> Result<Vec<NodeStatus>> {
+    pub async fn list_nodes(&self) -> Result<Vec<NodeStatus>> {
         let mut filters = HashMap::new();
         // TODO: Filter hanya container dengan nama yang mengandung nodePrefix
-        filters.insert("name".to_string(), vec![self.nodePrefix.clone()]);
+        filters.insert("name".to_string(), vec![self.node_prefix.clone()]);
         
         let options = Some(ListContainersOptions::<String> {
             all: true, // Termasuk container yang stopped
@@ -151,15 +151,15 @@ impl DockerOps {
             if let Some(names) = &container.names {
                 for name in names {
                     // Skip jika nama tidak mengandung prefix yang benar
-                    if !name.contains(&self.nodePrefix) {
+                    if !name.contains(&self.node_prefix) {
                         continue;
                     }
                     
-                    let ports = self.extractPorts(&container);
+                    let ports = self.extract_ports(&container);
                     let status = container.status.clone().unwrap_or("unknown".to_string());
                     
                     nodes.push(NodeStatus {
-                        containerId: container.id.clone().unwrap_or_default(),
+                        container_id: container.id.clone().unwrap_or_default(),
                         name: name.trim_start_matches('/').to_string(), // Remove leading slash
                         status,
                         ports,
@@ -179,18 +179,18 @@ impl DockerOps {
     
     /// Menjalankan semua nodes dalam cluster (startup cluster)
     /// return: Result success atau error
-    pub async fn startAllNodes(&self) -> Result<()> {
+    pub async fn start_all_nodes(&self) -> Result<()> {
         println!("Menjalankan semua nodes...");
         
-        let nodes = self.listNodes().await?;
+        let nodes = self.list_nodes().await?;
         let mut errors = Vec::new();
         
         // TODO: Start semua container yang tidak running
         for node in nodes {
             if node.status.contains("Exited") || !node.status.contains("Up") {
-                let nodeId = self.extractNodeId(&node.name);
-                if let Err(e) = self.startNode(&nodeId).await {
-                    errors.push(format!("Node {}: {}", nodeId, e));
+                let node_id = self.extract_node_id(&node.name);
+                if let Err(e) = self.start_node(&node_id).await {
+                    errors.push(format!("Node {}: {}", node_id, e));
                 }
             }
         }
@@ -205,18 +205,18 @@ impl DockerOps {
     
     /// Menghentikan semua nodes dalam cluster (shutdown cluster)
     /// return: Result success atau error
-    pub async fn stopAllNodes(&self) -> Result<()> {
+    pub async fn stop_all_nodes(&self) -> Result<()> {
         println!("Menghentikan semua nodes...");
         
-        let nodes = self.listNodes().await?;
+        let nodes = self.list_nodes().await?;
         let mut errors = Vec::new();
         
         // TODO: Stop semua container yang sedang running
         for node in nodes {
             if node.status.contains("Up") {
-                let nodeId = self.extractNodeId(&node.name);
-                if let Err(e) = self.stopNode(&nodeId).await {
-                    errors.push(format!("Node {}: {}", nodeId, e));
+                let node_id = self.extract_node_id(&node.name);
+                if let Err(e) = self.stop_node(&node_id).await {
+                    errors.push(format!("Node {}: {}", node_id, e));
                 }
             }
         }
@@ -232,18 +232,18 @@ impl DockerOps {
     /// Membuat nama container lengkap dari node ID
     /// param nodeId: ID node (e.g., "1", "node-1")
     /// return: Nama container lengkap
-    fn buildContainerName(&self, nodeId: &str) -> String {
-        if nodeId.starts_with(&self.nodePrefix) {
-            nodeId.to_string()
+    fn build_container_name(&self, node_id: &str) -> String {
+        if node_id.starts_with(&self.node_prefix) {
+            node_id.to_string()
         } else {
-            format!("{}-{}", self.nodePrefix, nodeId)
+            format!("{}-{}", self.node_prefix, node_id)
         }
     }
     
     /// Mencari container ID berdasarkan nama container
     /// param name: Nama container
     /// return: Option berisi container ID
-    async fn findContainerId(&self, name: &str) -> Result<Option<String>> {
+    async fn find_container_id(&self, name: &str) -> Result<Option<String>> {
         let options = Some(ListContainersOptions::<String> {
             all: true,
             ..Default::default()
@@ -254,8 +254,8 @@ impl DockerOps {
         // TODO: Cari container dengan nama yang cocok
         for container in containers {
             if let Some(names) = container.names {
-                for containerName in names {
-                    if containerName.trim_start_matches('/') == name {
+                for container_name in names {
+                    if container_name.trim_start_matches('/') == name {
                         return Ok(container.id);
                     }
                 }
@@ -268,13 +268,13 @@ impl DockerOps {
     /// Extract ports dari container summary untuk monitoring
     /// param container: ContainerSummary dari Docker API
     /// return: Vector string berisi port mappings
-    fn extractPorts(&self, container: &ContainerSummary) -> Vec<String> {
+    fn extract_ports(&self, container: &ContainerSummary) -> Vec<String> {
         let mut ports = Vec::new();
         
-        if let Some(containerPorts) = &container.ports {
-            for port in containerPorts {
-                if let Some(publicPort) = port.public_port {
-                    ports.push(format!("{}:{}", publicPort, port.private_port));
+        if let Some(container_ports) = &container.ports {
+            for port in container_ports {
+                if let Some(public_port) = port.public_port {
+                    ports.push(format!("{}:{}", public_port, port.private_port));
                 } else {
                     ports.push(port.private_port.to_string());
                 }
@@ -287,9 +287,9 @@ impl DockerOps {
     /// Extract node ID dari nama container lengkap
     /// param containerName: Nama container lengkap
     /// return: Node ID untuk operasi
-    fn extractNodeId(&self, containerName: &str) -> String {
-        containerName
-            .trim_start_matches(&format!("{}-", self.nodePrefix))
+    fn extract_node_id(&self, container_name: &str) -> String {
+        container_name
+            .trim_start_matches(&format!("{}-", self.node_prefix))
             .to_string()
     }
 }

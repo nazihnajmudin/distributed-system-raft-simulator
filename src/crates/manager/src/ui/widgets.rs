@@ -27,17 +27,17 @@ impl NodesWidget {
             .iter()
             .enumerate()
             .map(|(_i, node)| {
-                let statusColor = match node.status.as_str() {
+                let status_color = match node.status.as_str() {
                     s if s.contains("Up") => Color::Green,
                     s if s.contains("Exited") => Color::Red,
                     _ => Color::Yellow,
                 };
                 
                 // TODO: Ambil statistik monitoring jika ada
-                let monitoringInfo = stats.get(&node.name)
+                let monitoring_info = stats.get(&node.name)
                     .map(|s| format!(" | Events: {} | Last: {}s ago", 
-                        s.totalEvents,
-                        Self::secondsAgo(s.lastSeen)))
+                        s.total_events,
+                        Self::seconds_ago(s.last_seen)))
                     .unwrap_or_default();
                 
                 let content = format!(
@@ -45,10 +45,10 @@ impl NodesWidget {
                     node.name,
                     node.status,
                     node.ports.join(","),
-                    monitoringInfo
+                    monitoring_info
                 );
                 
-                ListItem::new(content).style(Style::default().fg(statusColor))
+                ListItem::new(content).style(Style::default().fg(status_color))
             })
             .collect();
         
@@ -76,7 +76,7 @@ impl NodesWidget {
     /// Convert timestamp ke "seconds ago" untuk monitoring display
     /// param timestamp: Unix timestamp dalam milidetik
     /// return: Jumlah detik yang lalu
-    fn secondsAgo(timestamp: u64) -> u64 {
+    fn seconds_ago(timestamp: u64) -> u64 {
         use std::time::{SystemTime, UNIX_EPOCH};
         
         let now = SystemTime::now()
@@ -101,20 +101,20 @@ impl EventsWidget {
         f: &mut Frame,
         area: Rect,
         events: &[MonitorEvent],
-        maxEvents: usize,
+        max_events: usize,
     ) {
         // TODO: Ambil events terbaru untuk performance
-        let recentEvents = if events.len() > maxEvents {
-            &events[events.len() - maxEvents..]
+        let recent_events = if events.len() > max_events {
+            &events[events.len() - max_events..]
         } else {
             events
         };
         
         // TODO: Buat list items dari events dengan color coding
-        let items: Vec<ListItem> = recentEvents
+        let items: Vec<ListItem> = recent_events
             .iter()
             .map(|event| {
-                let eventColor = match event.event_type {
+                let event_color = match event.event_type {
                     EventType::Log => Color::White,
                     EventType::StateChange => Color::Yellow,     // Raft state changes
                     EventType::Heartbeat => Color::Green,       // Heartbeat messages
@@ -122,7 +122,7 @@ impl EventsWidget {
                 };
                 
                 // TODO: Format timestamp untuk readability
-                let formattedTime = Self::formatTimestamp(event.timestamp);
+                let formatted_time = Self::format_timestamp(event.timestamp);
                 
                 // TODO: Extract message dari payload
                 let message = event.payload.get("message")
@@ -131,31 +131,31 @@ impl EventsWidget {
                 
                 let content = format!(
                     "[{}] {} | {:?} | {}",
-                    formattedTime,
+                    formatted_time,
                     event.node_id,
                     event.event_type,
                     message
                 );
                 
-                ListItem::new(content).style(Style::default().fg(eventColor))
+                ListItem::new(content).style(Style::default().fg(event_color))
             })
             .collect();
         
-        let eventsList = List::new(items)
+        let events_list = List::new(items)
             .block(
                 Block::default()
-                    .title(format!("Events Log (showing {} of {})", recentEvents.len(), events.len()))
+                    .title(format!("Events Log (showing {} of {})", recent_events.len(), events.len()))
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(Color::Cyan))
             );
         
-        f.render_widget(eventsList, area);
+        f.render_widget(events_list, area);
     }
     
     /// Format unix timestamp ke human readable format
     /// param timestamp: Unix timestamp dalam milidetik
     /// return: Formatted time string
-    fn formatTimestamp(timestamp: u64) -> String {
+    fn format_timestamp(timestamp: u64) -> String {
         use std::time::{UNIX_EPOCH, Duration};
         
         let datetime = UNIX_EPOCH + Duration::from_millis(timestamp);
@@ -176,8 +176,8 @@ impl CommandWidget {
     pub fn render(
         f: &mut Frame,
         area: Rect,
-        inputBuffer: &str,
-        inputMode: bool,
+        input_buffer: &str,
+        input_mode: bool,
     ) {
         // TODO: Split area untuk input dan help
         let chunks = Layout::default()
@@ -186,25 +186,25 @@ impl CommandWidget {
             .split(area);
         
         // TODO: Input field dengan style berdasarkan mode
-        let inputStyle = if inputMode {
+        let input_style = if input_mode {
             Style::default().fg(Color::Yellow)
         } else {
             Style::default().fg(Color::Gray)
         };
         
-        let input = Paragraph::new(inputBuffer)
-            .style(inputStyle)
+        let input = Paragraph::new(input_buffer)
+            .style(input_style)
             .block(
                 Block::default()
                     .title("Command Input (:)")
                     .borders(Borders::ALL)
-                    .border_style(inputStyle)
+                    .border_style(input_style)
             );
         
         f.render_widget(input, chunks[0]);
         
         // TODO: Help text untuk cluster management operations
-        let helpText = vec![
+        let help_text = vec![
             "=== Keyboard Shortcuts ===".to_string(),
             "Tab         - Switch tabs".to_string(),
             "Up/Down     - Navigate nodes".to_string(),
@@ -223,7 +223,7 @@ impl CommandWidget {
             "clear           - Clear events log".to_string(),
         ];
         
-        let help = Paragraph::new(helpText.join("\n"))
+        let help = Paragraph::new(help_text.join("\n"))
             .block(
                 Block::default()
                     .title("Cluster Management Help")
@@ -250,37 +250,37 @@ impl StatsWidget {
         stats: &HashMap<String, NodeStatistics>,
     ) {
         // TODO: Calculate summary statistics untuk cluster overview
-        let totalNodes = stats.len();
-        let connectedNodes = stats.values()
-            .filter(|s| s.connectionStatus == "connected")
+        let total_nodes = stats.len();
+        let connected_nodes = stats.values()
+            .filter(|s| s.connection_status == "connected")
             .count();
-        let totalEvents: u64 = stats.values()
-            .map(|s| s.totalEvents)
+        let total_events: u64 = stats.values()
+            .map(|s| s.total_events)
             .sum();
         
         // TODO: Create summary text untuk dashboard
         let summary = vec![
-            format!("Total Nodes: {}", totalNodes),
-            format!("Connected: {}", connectedNodes),
-            format!("Disconnected: {}", totalNodes - connectedNodes),
-            format!("Total Events: {}", totalEvents),
+            format!("Total Nodes: {}", total_nodes),
+            format!("Connected: {}", connected_nodes),
+            format!("Disconnected: {}", total_nodes - connected_nodes),
+            format!("Total Events: {}", total_events),
             "".to_string(),
             "=== Per Node Statistics ===".to_string(),
         ];
         
         // TODO: Add per-node details untuk detailed monitoring
         let mut details = summary;
-        for (nodeId, stat) in stats {
+        for (node_id, stat) in stats {
             details.push(format!(
                 "{}: {} events | {} | Last seen: {}s ago",
-                nodeId,
-                stat.totalEvents,
-                stat.connectionStatus,
-                NodesWidget::secondsAgo(stat.lastSeen)
+                node_id,
+                stat.total_events,
+                stat.connection_status,
+                NodesWidget::seconds_ago(stat.last_seen)
             ));
         }
         
-        let statsWidget = Paragraph::new(details.join("\n"))
+        let stats_widget = Paragraph::new(details.join("\n"))
             .block(
                 Block::default()
                     .title("Cluster Statistics")
@@ -289,6 +289,6 @@ impl StatsWidget {
             )
             .wrap(Wrap { trim: true });
         
-        f.render_widget(statsWidget, area);
+        f.render_widget(stats_widget, area);
     }
 }

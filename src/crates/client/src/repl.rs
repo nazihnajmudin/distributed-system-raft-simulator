@@ -17,19 +17,19 @@ impl ReplSession {
     /// param timeoutSecs: Timeout untuk HTTP request dalam detik
     /// param verbose: Flag untuk verbose logging
     /// return: Result berisi instance ReplSession atau error
-    pub fn new(servers: Vec<String>, timeoutSecs: u64, verbose: bool) -> Result<Self, Box<dyn std::error::Error>> {
-        let client = RaftHttpClient::new(servers, timeoutSecs, verbose)?;
+    pub fn new(servers: Vec<String>, timeout_secs: u64, verbose: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let client = RaftHttpClient::new(servers, timeout_secs, verbose)?;
         Ok(Self { client, verbose })
     }
     
     /// Menjalankan loop REPL utama
     /// Loop: read stdin -> parse -> http_client.send_command() -> print result
     pub async fn run(&mut self) {
-        self.showWelcome();
+        self.show_welcome();
         
         loop {
             // TODO: Tampilkan prompt dengan info leader saat ini
-            self.printPrompt();
+            self.print_prompt();
             
             // TODO: Baca input dari user
             let mut input = String::new();
@@ -43,13 +43,13 @@ impl ReplSession {
                     }
                     
                     // Handle command exit
-                    if self.isExitCommand(input) {
+                    if self.is_exit_command(input) {
                         println!("Keluar dari client...");
                         break;
                     }
                     
                     // Process dan execute command
-                    self.processCommand(input).await;
+                    self.process_command(input).await;
                 }
                 Err(error) => {
                     eprintln!("Error membaca input: {}", error);
@@ -60,17 +60,17 @@ impl ReplSession {
     }
     
     /// Menampilkan welcome message dan instruksi penggunaan
-    fn showWelcome(&self) {
+    fn show_welcome(&self) {
         println!("=== Raft Key-Value Store Client ===");
-        println!("Connected to cluster via: {:?}", self.client.getKnownServers());
+        println!("Connected to cluster via: {:?}", self.client.get_known_servers());
         println!("Ketik 'help' untuk melihat perintah yang tersedia");
         println!("Ketik 'exit' atau 'quit' untuk keluar\n");
     }
     
     /// Menampilkan prompt dengan informasi leader saat ini
-    fn printPrompt(&self) {
+    fn print_prompt(&self) {
         print!("raft[{}]> ", 
-            self.client.getCurrentLeader()
+            self.client.get_current_leader()
                 .trim_start_matches("http://")
                 .trim_start_matches("https://")
         );
@@ -80,30 +80,30 @@ impl ReplSession {
     /// Mengecek apakah input adalah command exit
     /// param input: String input dari user
     /// return: true jika merupakan exit command
-    fn isExitCommand(&self, input: &str) -> bool {
+    fn is_exit_command(&self, input: &str) -> bool {
         matches!(input.to_lowercase().as_str(), "exit" | "quit" | "q")
     }
     
     /// Memproses dan mengeksekusi command dari user input
     /// param input: String command yang akan diparse dan diexecute
-    async fn processCommand(&mut self, input: &str) {
+    async fn process_command(&mut self, input: &str) {
         // TODO: Handle special commands (help, status)
         if input == "help" {
-            self.showHelp();
+            self.show_help();
             return;
         }
         
         if input.starts_with("status") {
-            self.showStatus();
+            self.show_status();
             return;
         }
         
         // TODO: Parse dan execute raft command
-        match self.parseCommand(input) {
+        match self.parse_command(input) {
             Some(cmd) => {
                 // Kirim command ke cluster melalui HTTP client
-                match self.client.sendCommand(cmd).await {
-                    Ok(response) => self.displayResponse(response),
+                match self.client.send_command(cmd).await {
+                    Ok(response) => self.display_response(response),
                     Err(e) => eprintln!("Error: {}", e),
                 }
             }
@@ -117,7 +117,7 @@ impl ReplSession {
     /// Parsing string input menjadi ClientCmd sesuai dengan DTO yang didefinisikan
     /// param input: String command dari user
     /// return: Some(ClientCmd) jika parsing berhasil, None jika gagal
-    fn parseCommand(&self, input: &str) -> Option<ClientCmd> {
+    fn parse_command(&self, input: &str) -> Option<ClientCmd> {
         let parts: Vec<&str> = input.split_whitespace().collect();
         
         if parts.is_empty() {
@@ -206,7 +206,7 @@ impl ReplSession {
     
     /// Menampilkan response dari server dalam format user-friendly sesuai requirement
     /// param response: Response dari cluster melalui ClientResponse DTO
-    fn displayResponse(&self, response: ClientResponse) {
+    fn display_response(&self, response: ClientResponse) {
         if response.success {
             match response.data {
                 Some(data) => {
@@ -240,16 +240,16 @@ impl ReplSession {
     }
     
     /// Menampilkan status koneksi dan informasi cluster
-    fn showStatus(&self) {
+    fn show_status(&self) {
         println!("\n=== Status Koneksi ===");
-        println!("Current Leader: {}", self.client.getCurrentLeader());
-        println!("Known Servers: {:?}", self.client.getKnownServers());
+        println!("Current Leader: {}", self.client.get_current_leader());
+        println!("Known Servers: {:?}", self.client.get_known_servers());
         println!("Verbose Mode: {}", self.verbose);
         println!();
     }
     
     /// Menampilkan help dengan daftar command yang tersedia sesuai requirement
-    fn showHelp(&self) {
+    fn show_help(&self) {
         println!("\n=== Perintah yang Tersedia ===");
         println!("\nKoneksi:");
         println!("  ping                    - Test koneksi ke cluster (response: PONG)");
@@ -288,9 +288,9 @@ impl ReplSession {
  * param timeoutSecs: Timeout untuk HTTP request dalam detik
  * param verbose: Flag untuk mode verbose logging
  */
-pub async fn runRepl(servers: Vec<String>, timeoutSecs: u64, verbose: bool) {
+pub async fn run_repl(servers: Vec<String>, timeout_secs: u64, verbose: bool) {
     // Loop: read stdin -> parse -> http_client.send_command() -> print result
-    match ReplSession::new(servers, timeoutSecs, verbose) {
+    match ReplSession::new(servers, timeout_secs, verbose) {
         Ok(mut session) => {
             session.run().await;
         }

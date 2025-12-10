@@ -96,13 +96,18 @@ impl StorageEngine for DiskStorage {
         }
     }
 
-    fn apply_kv(&self, _key: &str, _value: &str) -> Result<()> {
-        // TODO: Implementasi KV Store (State Machine)
-        todo!("Implementasi apply_kv belum ada")
+    fn apply_kv(&self, key: &str, value: &str) -> Result<()> {
+        let kv_key = format!("kv:{}", key);
+        self.db.insert(kv_key, value.as_bytes())?;
+        self.db.flush()?;
+        Ok(())
     }
     
-    fn get_kv(&self, _key: &str) -> Result<Option<String>> {
-        // TODO: Implementasi KV Store (State Machine)
-        todo!("Implementasi get_kv belum ada")
+    fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        let kv_key = format!("kv:{}", key);
+        match self.db.get(kv_key)? {
+            Some(data) => Ok(Some(String::from_utf8(data.to_vec())?)),
+            None => Ok(None),
+        }
     }
 }

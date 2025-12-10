@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use prost::Message;
 use tokio::sync::Mutex;
 use crate::config::Config;
@@ -44,7 +45,7 @@ impl RaftNode {
     pub async fn new(
         config: Config, 
         storage: Box<dyn StorageEngine>,
-    ) -> Result<Self> {
+    ) -> Result<Arc<Self>> {
         
         // 1. Load Persistent State (Crash Recovery)
         let initial_term = storage.get_term()?;
@@ -84,7 +85,7 @@ impl RaftNode {
             config.heartbeat_interval
         );
 
-        Ok(Self {
+        Ok(Arc::new(Self {
             id: config.node_id,
             http_addr: config.http_addr.clone(),
             grpc_addr: config.node_addr.clone(),
@@ -93,44 +94,42 @@ impl RaftNode {
             storage: Arc::new(storage),
             timer: Mutex::new(Box::new(timer)),
             peers,
-        })
+        }))
     }
 
     /// Loop utama node (Tick timer, process events)
     /// Akan dijalankan di tokio task terpisah
-    pub async fn run(&self) -> Result<()> {
+    pub async fn run(self: Arc<Self>) -> Result<()> {
         println!("Node {} running...", self.id);
         
         loop {
-            // 1. Cek Timer
-            {
-                let mut timer = self.timer.lock().await;
-                let state = self.state.lock().await;
+            // Cek Timer
+            let mut timer = self.timer.lock().await;
+            let mut state = self.state.lock().await;
 
-                if state.is_leader() {
-                    if timer.heartbeat_expired() {
-                        timer.reset_heartbeat_timer();
-                        drop(state); // Drop lock sebelum async call
-                        drop(timer);
-                        
-                        // TODO: Panggil self.send_append_entries() (Replication)
-                        // println!("Node {} send heartbeat...", self.id);
-                    }
-                } else {
-                    if timer.election_expired() {
-                        println!("Node {} Election Timeout! Starting election...", self.id);
-                        timer.reset_election_timer(); // Reset dulu biar gak spam
-                        drop(state);
-                        drop(timer);
+            if state.is_leader() {
+                if timer.heartbeat_expired() {
+                    timer.reset_heartbeat_timer();
+                    drop(state); // Drop lock sebelum async call
+                    drop(timer);
+                    
+                    // TODO: Panggil self.send_append_entries() (Replication)
+                    // println!("Node {} send heartbeat...", self.id);
+                }
+            } else {
+                if timer.election_expired() {
+                    println!("Node {} Election Timeout! Starting election...", self.id);
+                    timer.reset_election_timer(); // Reset dulu biar gak spam
+                    drop(state);
+                    drop(timer);
 
-                        // Start Election
-                        let node_clone = self.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = node_clone.start_election().await {
-                                println!("Error starting election: {}", e);
-                            }
-                        });
-                    }
+                    // Start Election
+                    let node_clone = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = node_clone.start_election().await {
+                            println!("Error starting election: {}", e);
+                        }
+                    });
                 }
             }
 

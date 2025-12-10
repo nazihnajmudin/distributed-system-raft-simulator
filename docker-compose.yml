@@ -112,13 +112,15 @@ services:
     image: raft-simulator
     command: ["manager"]
     ports:
-      - "8080:8080" # UI/Monitor Port
+      - "8080:8080" # UI/Monitor Port - excluded from chaos
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock # Access host docker
     networks:
       - cluster-net
     depends_on:
       - node-1
+    cap_add:
+      - NET_ADMIN # Required for 'tc' rules on manager side
 
 networks:
   cluster-net:

@@ -65,8 +65,9 @@ impl RaftService for RaftServiceManager {
                 }
                 
                 // Panggil trait method
-                if let Err(e) = self.storage.append_log(entry.index, &bytes) {
-                    println!("Gagal simpan log: {}", e);
+                match self.storage.append_log(entry.index, &bytes) {
+                    Ok(_) => println!("--> Log Index {} tersimpan di disk.", entry.index),
+                    Err(e) => println!("--> Gagal simpan ke disk: {}", e),
                 }
             }
         }

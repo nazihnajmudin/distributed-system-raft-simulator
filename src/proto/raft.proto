@@ -35,7 +35,7 @@ message LogEntry {
 
 message AppendEntriesRequest {
     uint64 term = 1;                // Term leader
-    string leader_id = 2;           // ID leader (agar follower bisa redirect client)
+    uint64 leader_id = 2;           // ID leader (agar follower bisa redirect client)
     uint64 prev_log_index = 3;      // Index log sebelum entries baru
     uint64 prev_log_term = 4;       // Term log di prev_log_index
     uint64 leader_commit = 5;       // Commit index leader

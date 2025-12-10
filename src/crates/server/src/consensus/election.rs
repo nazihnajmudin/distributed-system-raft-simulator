@@ -60,12 +60,14 @@ impl ElectionHandler for RaftNode {
         let mut timer = self.timer.lock().await;
         timer.reset_election_timer();
 
+        // Ambil snapshot data yang diperlukan sebelum melepaskan lock
+        let term = state.current_term;
+        let candidate_id = self.id;
+
         // Drop lock sebelum IO/Async calls
         drop(state);
 
-        // Data snapshot untuk dikirim (hindari lock dalam loop async)
-        let term = state.current_term;
-        let candidate_id = self.id;
+        // Ambil data yang tidak tergantung pada `state` setelah lock dilepas
         let last_log_index = self.storage.last_log_index()?;
         let last_log_term = self.get_log_term(last_log_index)?; 
 
@@ -213,7 +215,8 @@ impl ElectionHandler for RaftNode {
                 
                 // Init Volatile State Leader
                 let last_idx = self.storage.last_log_index()?;
-                for peer in &state.peers {
+                let peers = state.peers.clone();
+                for peer in &peers {
                     state.next_index.insert(*peer, last_idx + 1);
                     state.match_index.insert(*peer, 0);
                 }

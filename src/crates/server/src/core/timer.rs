@@ -5,7 +5,7 @@ use tokio::time::Instant;
 /**
  * Trait untuk mengelola Raft Timers
  */
-pub trait RaftTimer {
+pub trait RaftTimer: Send + Sync {
     /// Mereset election timeout dengan nilai random (antara min dan max)
     /// Dipanggil saat menerima heartbeat valid atau memulai election baru
     fn reset_election_timer(&mut self);

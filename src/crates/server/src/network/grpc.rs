@@ -7,7 +7,7 @@ pub mod raft_proto {
     tonic::include_proto!("raft"); 
 }
 
-pub struct RaftGrpcImpl {
+pub struct RaftGrpcService {
     // Reference ke Core Node logic
 }
 

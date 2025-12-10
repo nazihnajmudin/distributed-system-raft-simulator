@@ -1,2 +1,0 @@
-   Compiling server v0.1.0 (/home/nazihstei/github/tugas-besar-if3130-sistem-paralel-dan-terdistribusi-barracuda/src/crates/server)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.64s

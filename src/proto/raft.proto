@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package raft;
+
+// Service utama komunikasi antar node Raft
+service RaftService {
+  // Dipanggil oleh Candidate saat meminta vote (Leader Election)
+  rpc RequestVote (VoteRequest) returns (VoteResponse);
+  
+  // Dipanggil oleh Leader untuk:
+  // 1. Replikasi log entry ke follower
+  // 2. Heartbeat (jika entries kosong)
+  rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
+}
+
+// --- Message Structures ---
+
+message VoteRequest {
+  uint64 term = 1;          // Term kandidat saat ini
+  uint64 candidate_id = 2;  // ID node yang meminta vote
+  uint64 last_log_index = 3;// Index log terakhir kandidat
+  uint64 last_log_term = 4; // Term log terakhir kandidat
+}
+
+message VoteResponse {
+  uint64 term = 1;          // Current term, supaya kandidat bisa update diri sendiri
+  bool vote_granted = 2;    // True jika vote diberikan
+}
+
+message LogEntry {
+  uint64 term = 1;          // Term saat entry ini dibuat
+  uint64 index = 2;         // Index log (posisi di array/storage)
+  string command = 3;       // Command dari client (JSON string: "set key val")
+}
+
+message AppendEntriesRequest {
+  uint64 term = 1;          // Term leader
+  uint64 leader_id = 2;     // ID leader (agar follower bisa redirect client)
+  uint64 prev_log_index = 3;// Index log entry tepat sebelum yang baru
+  uint64 prev_log_term = 4; // Term log entry tepat sebelum yang baru
+  repeated LogEntry entries = 5; // Log entries untuk disimpan (kosong = heartbeat)
+  uint64 leader_commit = 6; // Index log yang sudah di-commit oleh leader
+}
+
+message AppendEntriesResponse {
+  uint64 term = 1;          // Current term, untuk leader update jika dia tertinggal
+  bool success = 2;         // True jika follower punya log yang cocok dengan prev_log_index
+}

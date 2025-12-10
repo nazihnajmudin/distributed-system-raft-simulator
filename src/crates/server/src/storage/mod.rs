@@ -14,13 +14,13 @@ pub trait StorageEngine: Send + Sync {
     fn set_term(&self, term: u64) -> Result<()>;
 
     /// @return ID node yang kita vote di term ini
-    fn get_voted_for(&self) -> Result<Option<String>>;
+    fn get_voted_for(&self) -> Result<Option<u64>>;
 
     /// @param node_id ID node yang kita vote
-    fn set_voted_for(&self, node_id: Option<String>) -> Result<()>;
+    fn set_voted_for(&self, node_id: Option<u64>) -> Result<()>;
 
     /// @param entry Log entry binary (protobuf serialized)
-    fn append_log(&self, entry: &[u8]) -> Result<()>;
+    fn append_log(&self, index: u64, entry: &[u8]) -> Result<()>;
 
     /// @param index Index log yang ingin diambil
     /// @return Log entry binary

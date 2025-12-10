@@ -16,7 +16,7 @@ service RaftService {
 
 message VoteRequest {
     uint64 term = 1;            // Term kandidat
-    string candidate_id = 2;    // ID kandidat
+    uint64 candidate_id = 2;    // ID kandidat
     uint64 last_log_index = 3;  // Index log terakhir kandidat
     uint64 last_log_term = 4;   // Term log terakhir kandidat
 }
@@ -29,7 +29,7 @@ message VoteResponse {
 message LogEntry {
     uint64 index = 1;
     uint64 term = 2;
-    string command = 3;     // Serialized command (e.g., SET A 10)
+    bytes command = 3;     // Serialized command (e.g., SET A 10) -> bytes to support bincode/generic data
     string entry_type = 4;  // "COMMAND" atau "CONFIG_CHANGE"
 }
 

@@ -23,7 +23,7 @@ pub struct RaftState {
     /// Term saat ini (monotonically increasing)
     pub current_term: u64,
     /// ID kandidat yang menerima vote dari node ini di term saat ini
-    pub voted_for: Option<String>,
+    pub voted_for: Option<u64>,
 
     /**
      * Volatile State (Semua Node)
@@ -35,24 +35,34 @@ pub struct RaftState {
     /// Role saat ini
     pub role: RaftRole,
     /// ID dari Leader yang diketahui saat ini (untuk redirect client)
-    pub leader_id: Option<String>,
+    pub leader_id: Option<u64>,
     /// Daftar alamat/ID peers dalam cluster
-    pub peers: HashSet<String>,
+    pub peers: HashSet<u64>,
 
     /**
      * Volatile State (Leader Only)
      */
     /// Index log entry berikutnya yang akan dikirim ke setiap server
     /// Map<NodeId, NextIndex>
-    pub next_index: HashMap<String, u64>,
+    pub next_index: HashMap<u64, u64>,
     /// Index log entry tertinggi yang diketahui telah direplikasi di server tersebut
     /// Map<NodeId, MatchIndex>
-    pub match_index: HashMap<String, u64>,
+    pub match_index: HashMap<u64, u64>,
 }
 
 impl RaftState {
     /// Membuat state awal (default: Follower)
-    pub fn new(peers: HashSet<String>) -> Self {
+    pub fn new(peers: HashSet<u64>) -> Self {
+        let mut next_index = HashMap::new();
+        let mut match_index = HashMap::new();
+        let last_log_index = 0; // Ambil dari storage saat init
+
+        // Init next_index dan match_index untuk Leader (peers.len() + 1 karena diri sendiri)
+        for peer_id in &peers {
+            next_index.insert(*peer_id, last_log_index + 1);
+            match_index.insert(*peer_id, 0);
+        }
+        
         Self {
             current_term: 0,
             voted_for: None,
@@ -61,8 +71,8 @@ impl RaftState {
             role: RaftRole::Follower,
             leader_id: None,
             peers,
-            next_index: HashMap::new(),
-            match_index: HashMap::new(),
+            next_index,
+            match_index,
         }
     }
 

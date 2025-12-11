@@ -1,8 +1,15 @@
 # Menggunakan base image Rust untuk build
-FROM rust:1.75-slim-bookworm as builder
+FROM rust:1.83-slim-bookworm as builder
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y \
+    pkg-config \
+    libssl-dev \
+    protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src/app
-COPY . .
+COPY src/ .
 
 # Build workspace (bisa dioptimasi dengan caching dependency, tapi ini versi straight-forward)
 RUN cargo build --release

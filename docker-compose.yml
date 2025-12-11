@@ -76,14 +76,6 @@ services:
     environment:
       - NODE_ID=node-7
       
-  node-7:
-    <<: *node-defaults
-    hostname: node-7
-    volumes:
-      - ./data/node-7:/app/data
-    environment:
-      - NODE_ID=node-7
-      
   node-8:
     <<: *node-defaults
     hostname: node-8

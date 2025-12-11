@@ -110,4 +110,11 @@ impl StorageEngine for DiskStorage {
             None => Ok(None),
         }
     }
+
+    fn delete_kv(&self, key: &str) -> Result<()> {
+        let kv_key = format!("kv:{}", key);
+        self.db.remove(kv_key)?;
+        self.db.flush()?;
+        Ok(())
+    }
 }

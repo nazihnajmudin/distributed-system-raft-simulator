@@ -1,12 +1,14 @@
 pub mod sled_store;
 
+use std::fmt::Debug;
+
 use anyhow::Result;
 
 /**
  * Interface untuk Persistence Layer
  * Memastikan Log dan State tersimpan aman di disk.
  */
-pub trait StorageEngine: Send + Sync {
+pub trait StorageEngine: Send + Sync + Debug {
     /// @return Current Term yang tersimpan
     fn get_term(&self) -> Result<u64>;
     
@@ -35,4 +37,5 @@ pub trait StorageEngine: Send + Sync {
     fn apply_kv(&self, key: &str, value: &str) -> Result<()>;
     
     fn get_kv(&self, key: &str) -> Result<Option<String>>;
+    fn delete_kv(&self, key: &str) -> Result<()>;
 }

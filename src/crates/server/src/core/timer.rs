@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{fmt::Debug, time::Duration};
 use rand::Rng;
 use tokio::time::Instant;
 
 /**
  * Trait untuk mengelola Raft Timers
  */
-pub trait RaftTimer: Send + Sync {
+pub trait RaftTimer: Send + Sync + Debug {
     /// Mereset election timeout dengan nilai random (antara min dan max)
     /// Dipanggil saat menerima heartbeat valid atau memulai election baru
     fn reset_election_timer(&mut self);
@@ -21,6 +21,7 @@ pub trait RaftTimer: Send + Sync {
     fn heartbeat_expired(&self) -> bool;
 }
 
+#[derive(Debug)]
 pub struct TimerImpl {
     election_interval_range: (u64, u64),// ms (min, max)
     heartbeat_interval: u64,            // ms

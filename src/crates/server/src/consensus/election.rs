@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tonic::async_trait;
 
+use crate::core::events::InternalEvent;
 use crate::core::node::RaftNode;
 use crate::core::state::{RaftRole, RaftState};
 use crate::network::grpc::raft_proto::{LogEntry, VoteRequest, VoteResponse};
@@ -53,28 +54,28 @@ impl ElectionHandler for RaftNode {
 
         // 3. Persist State
         self.storage.set_term(state.current_term)?;
-        self.storage.set_voted_for(Some(self.id.clone()))?;
+        self.storage.set_voted_for(Some(self.id))?;
         println!("Node {} memulai election di Term {}", self.id, state.current_term);
 
         // 4. Reset Election Timer
         let mut timer = self.timer.lock().await;
         timer.reset_election_timer();
 
-        // Ambil snapshot data yang diperlukan sebelum melepaskan lock
+        // Data Snapshot untuk RPC (hindari deadlock dengan drop lock state)
         let term = state.current_term;
         let candidate_id = self.id;
-
-        // Drop lock sebelum IO/Async calls
         drop(state);
+        drop(timer);
 
-        // Ambil data yang tidak tergantung pada `state` setelah lock dilepas
         let last_log_index = self.storage.last_log_index()?;
         let last_log_term = self.get_log_term(last_log_index)?; 
 
-        // 6. Broadcast Vote Request
+        // 5. Broadcast Vote Request
         for (peer_id, client) in &self.peers {
+            // Clone data yang dibutuhkan closure async
             let mut client = client.clone();
             let peer_id = *peer_id;
+            let tx = self.event_tx.clone(); // Clone Sender Channel
             
             let request = VoteRequest {
                 term,
@@ -82,27 +83,27 @@ impl ElectionHandler for RaftNode {
                 last_log_index,
                 last_log_term,
             };
-
-            // TODO:
-            // Kita butuh clone Arc node agar bisa dipanggil dalam tokio spawn
-            // Tapi karena method ini &self, agak tricky.
-            // Solusi: Kita spawn task yang hanya kirim request, lalu hasilnya dikirim via channel 
-            // ATAU (simplifikasi untuk sekarang): Kita print response dulu.
-            // Di implementasi production, hasil response akan dimasukkan ke mpsc channel 'events'.
             
+            // Spawn task agar non-blocking
             tokio::spawn(async move {
                 match client.send_vote_request(request).await {
                     Ok(resp) => {
-                        println!("Dapat VoteResponse dari {}: Granted={}", peer_id, resp.vote_granted);
-                        // TODO: Panggil self.on_vote_response(...)
-                        // Ini butuh arsitektur Message Passing (Event Loop) di run()
+                        // Kirim hasil kembali ke Main Loop via Channel
+                        let event = InternalEvent::VoteResult { 
+                            peer_id, 
+                            response: resp 
+                        };
+                        
+                        if let Err(e) = tx.send(event).await {
+                            println!("Error sending VoteResult event: {}", e);
+                        }
                     },
                     Err(e) => println!("Gagal request vote ke {}: {}", peer_id, e),
                 }
             });
         }
 
-        return  Ok(());
+        Ok(())
     }
 
     async fn handle_request_vote(&self, request:VoteRequest) -> Result<VoteResponse> {

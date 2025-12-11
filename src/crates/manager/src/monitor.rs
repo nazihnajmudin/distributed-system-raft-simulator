@@ -147,3 +147,83 @@ impl MonitorServer {
         }
     }
 }
+
+// use tokio::net::{TcpListener, TcpStream};
+// use tokio::io::{AsyncBufReadExt, BufReader};
+// use tokio::sync::mpsc;
+// use std::sync::Arc;
+// use anyhow::Result;
+// use common::events::MonitorEvent;
+
+// /// Server yang berjalan di Manager untuk menerima log dari Node
+// pub struct MonitorServer {
+//     port: u16,
+//     tx: mpsc::Sender<MonitorEvent>, // Channel ke UI/Logic Manager
+// }
+
+// impl MonitorServer {
+//     pub fn new(port: u16, tx: mpsc::Sender<MonitorEvent>) -> Self {
+//         Self { port, tx }
+//     }
+
+//     /// Menjalankan TCP Listener
+//     pub async fn run(self) -> Result<()> {
+//         let addr = format!("0.0.0.0:{}", self.port);
+//         let listener = TcpListener::bind(&addr).await?;
+//         println!("Monitor Server listening on {}", addr);
+
+//         loop {
+//             // Terima koneksi baru
+//             let (socket, _) = listener.accept().await?;
+//             let tx = self.tx.clone();
+
+//             // Spawn task untuk setiap koneksi node
+//             tokio::spawn(async move {
+//                 if let Err(e) = Self::handle_connection(socket, tx).await {
+//                     eprintln!("Connection error: {}", e);
+//                 }
+//             });
+//         }
+//     }
+
+//     /// Menangani stream data dari satu Node
+//     async fn handle_connection(socket: TcpStream, tx: mpsc::Sender<MonitorEvent>) -> Result<()> {
+//         // Gunakan BufReader untuk buffering otomatis dan pembacaan per baris
+//         let mut reader = BufReader::new(socket);
+//         let mut line = String::new();
+
+//         loop {
+//             line.clear();
+//             // Baca sampai ketemu newline ('\n')
+//             let bytes_read = reader.read_line(&mut line).await?;
+            
+//             if bytes_read == 0 {
+//                 // End of Frame (Node putus koneksi)
+//                 break; 
+//             }
+
+//             // Parse JSON
+//             // Trim whitespace di ujung (seperti \n atau \r)
+//             let json_str = line.trim();
+//             if json_str.is_empty() {
+//                 continue;
+//             }
+
+//             match serde_json::from_str::<MonitorEvent>(json_str) {
+//                 Ok(event) => {
+//                     // Kirim ke UI via channel
+//                     if tx.send(event).await.is_err() {
+//                         // UI Receiver dropped (aplikasi mau tutup)
+//                         break;
+//                     }
+//                 }
+//                 Err(e) => {
+//                     eprintln!("Gagal parse JSON dari node: '{}'. Error: {}", json_str, e);
+//                     // Jangan break, mungkin cuma satu log yang corrupt, lanjut ke baris berikutnya
+//                 }
+//             }
+//         }
+
+//         Ok(())
+//     }
+// }

@@ -15,6 +15,7 @@ pub enum RaftRole {
  * Menyimpan semua state Raft (Persistent & Volatile)
  * Struct ini membungkus data agar Node lebih bersih.
  */
+#[derive(Debug)]
 pub struct RaftState {
     /**
      * Persistent State

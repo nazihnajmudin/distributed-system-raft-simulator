@@ -1,7 +1,9 @@
 use std::cmp;
 
 use anyhow::Result;
+use common::dto::ClientCmd;
 use prost::Message;
+use crate::core::events::InternalEvent;
 use crate::core::node::RaftNode;
 use crate::core::state::RaftRole;
 use  crate::network::grpc::raft_proto::{AppendEntriesRequest, AppendEntriesResponse, LogEntry};
@@ -45,68 +47,67 @@ impl ReplicationHandler for RaftNode {
             return Ok(());
         }
 
-        // Iterasi ke setiap peer untuk mengirim Log atau Heartbeat
+        // Iterasi peers
+        // Note: state.peers is HashSet<u64>, self.peers is HashMap<u64, RaftClient>
         for peer_id in &state.peers {
             let peer_id = *peer_id;
             
-            // 1. Tentukan index log yang harus dikirim ke peer ini
+            // Dapatkan client connection
+            // Jika koneksi belum ada (misal node baru join), skip dulu
+            let client_opt = self.peers.get(&peer_id).cloned();
+            if client_opt.is_none() { continue; }
+            let mut client = client_opt.unwrap();
+
+            // 1. Snapshot State untuk peer ini
             let next_idx = *state.next_index.get(&peer_id).unwrap_or(&1);
             let last_log_index = self.storage.last_log_index()?;
 
-            // 2. Siapkan entries (jika next_idx <= last_log_index)
+            // 2. Siapkan entries
             let mut entries = Vec::new();
             if last_log_index >= next_idx {
-                for i in next_idx..=last_log_index {
+                // Limit batch size agar tidak terlalu besar (misal max 100 entries)
+                let end_idx = cmp::min(last_log_index, next_idx + 100); 
+                
+                for i in next_idx..=end_idx {
                     if let Some(entry_bytes) = self.storage.get_log(i)? {
-                        // Decode bytes ke LogEntry struct
                         let entry = LogEntry::decode(&entry_bytes[..])?;
                         entries.push(entry);
                     }
                 }
             }
 
-            // 3. Tentukan prev_log_index dan prev_log_term (untuk konsistensi)
+            // 3. Metadata
             let prev_log_index = next_idx - 1;
-            let prev_log_term = if prev_log_index == 0 {
-                0
-            } else {
-                self.get_log_term(prev_log_index)?
-            };
-
-            // 4. Build Request
+            let prev_log_term = self.get_log_term(prev_log_index)?;
+            
             let request = AppendEntriesRequest {
                 term: state.current_term,
-                leader_id: self.id, // ID Leader (u64)
+                leader_id: self.id,
                 prev_log_index,
                 prev_log_term,
                 leader_commit: state.commit_index,
                 entries,
             };
 
-            // 5. Kirim via gRPC Client (Non-blocking spawn)
-            if let Some(client) = self.peers.get(&peer_id) {
-                let mut client = client.clone();
-                let node = self.clone(); // Clone Arc untuk move ke async block (bukan rekursif, tapi referensi ke self)
-                // Note: Self di sini adalah &RaftNode, tapi implementasi ini ada di Arc<RaftNode> biasanya.
-                // Untuk amannya, kita asumsikan struktur pemanggil menghandle ini. 
-                // Di sini kita pakai logic mock channel atau print dulu seperti election.
-                
-                tokio::spawn(async move {
-                    match client.send_append_entries(request).await {
-                        Ok(resp) => {
-                            // TODO: Di production, kirim event ke main loop.
-                            // Disini kita panggil handler langsung (perlu wrap logic agar safe)
-                            // node.on_append_entries_response(peer_id, resp).await;
-                            
-                            // Mock call:
-                            println!("AE Response dari {}: success={}", peer_id, resp.success);
-                        },
-                        Err(e) => {
-                            println!("Gagal kirim AppendEntries ke {}: {}", peer_id, e);
-                        }
-                    };
-                });
-            }
+            let tx = self.event_tx.clone(); // Clone channel
+
+            // 4. Kirim Async
+            tokio::spawn(async move {
+                match client.send_append_entries(request).await {
+                    Ok(resp) => {
+                        let event = InternalEvent::AppendEntriesResult {
+                            peer_id,
+                            response: resp,
+                        };
+                        let _ = tx.send(event).await;
+                    },
+                    Err(e) => {
+                        // SKIP DULU
+                        // Logging error (bisa dibuat event LogError jika mau ditampilkan di manager)
+                        // println!("Gagal AE ke {}: {}", peer_id, e);
+                    }
+                };
+            });
         }
 
         Ok(())
@@ -141,11 +142,12 @@ impl ReplicationHandler for RaftNode {
         let last_log_index = self.storage.last_log_index()?;
         
         // Drop lock untuk akses storage helper
+        let current_term = state.current_term;
         drop(state);
         
         if request.prev_log_index > last_log_index {
             // Kita bahkan tidak punya log sampai index itu
-            let current_term = self.storage.get_term()?; // Ambil term lagi krn drop lock
+            let term = self.storage.get_term()?; // Ambil term lagi krn drop lock
             return Ok(AppendEntriesResponse {
                 term: current_term,
                 success: false,
@@ -193,11 +195,15 @@ impl ReplicationHandler for RaftNode {
             let last_new_entry = request.prev_log_index + entries_count; // Estimasi index terakhir
             state.commit_index = cmp::min(request.leader_commit, last_new_entry);
             
-            // TODO: Trigger apply_to_state_machine
+            // Drop lock state sebelum panggil apply karena apply juga butuh lock
+            drop(state); 
+            if let Err(e) = self.apply_to_state_machine().await {
+                println!("Error applying to state machine: {}", e);
+            }
         }
 
         Ok(AppendEntriesResponse {
-            term: state.current_term,
+            term: current_term,
             success: true,
             conflict_index: 0,
             conflict_term: 0,
@@ -249,16 +255,23 @@ impl ReplicationHandler for RaftNode {
             let n = match_indexes[quorum_idx]; // Ini adalah index yang direplikasi di mayoritas
 
             if n > state.commit_index {
-                // Pastikan term log pada index N adalah current_term (Safety Rule Raft Figure 8)
-                // Kita harus drop lock state dulu untuk akses storage
-                drop(state);
+                drop(state); // Drop lock state dulu
                 let log_term = self.get_log_term(n)?;
                 let mut state = self.state.lock().await; // Lock lagi
 
                 if log_term == state.current_term {
+                    let old_commit_index = state.commit_index;
                     state.commit_index = n;
                     println!("Leader Commit Index naik ke {}", state.commit_index);
-                    // Trigger Apply State Machine (bisa via channel notification)
+                    
+                    // Notify Clients yang menunggu
+                    drop(state);
+                    self.notify_pending_clients(old_commit_index, n).await;
+
+                    // Apply ke DB Leader sendiri
+                    if let Err(e) = self.apply_to_state_machine().await {
+                        println!("Leader failed to apply state: {}", e);
+                    }
                 }
             }
 
@@ -277,26 +290,63 @@ impl ReplicationHandler for RaftNode {
         Ok(())
     }
 
+    /**
+     * Menerapkan log yang sudah commit ke State Machine (KV Store)
+     */
     async fn apply_to_state_machine(&self) -> Result<()> {
-        let mut state = self.state.lock().await;
-        
-        while state.last_applied < state.commit_index {
-            state.last_applied += 1;
-            let idx = state.last_applied;
+        // Kita gunakan loop agar terus mengejar ketertinggalan last_applied
+        loop {
+            // 1. Ambil Lock State untuk cek index
+            let mut state = self.state.lock().await;
             
-            // Drop lock untuk baca log
-            drop(state);
-            
-            if let Some(bytes) = self.storage.get_log(idx)? {
-                let entry = LogEntry::decode(&bytes[..])?;
-                println!("APPLYING LOG [{}] Term {}: {:?}", idx, entry.term, entry.command);
-                
-                // Disini kita parse command. 
-                // Misal command bytes adalah JSON atau String: "SET A 10"
-                // self.storage.apply_kv(...)
+            if state.last_applied >= state.commit_index {
+                break; // Sudah up-to-date
             }
+
+            let index_to_apply = state.last_applied + 1;
             
-            state = self.state.lock().await;
+            // Drop lock agar operasi DB/Parsing tidak memblokir Raft (Election/Heartbeat)
+            drop(state);
+
+            // 2. Ambil Log dari Storage
+            if let Some(bytes) = self.storage.get_log(index_to_apply)? {
+                let entry = LogEntry::decode(&bytes[..])?;
+                
+                // Pastikan tipe entry adalah COMMAND (bukan ConfigChange dummy)
+                if entry.entry_type == "COMMAND" {
+                    // 3. Parse Command
+                    let cmd: ClientCmd = serde_json::from_slice(&entry.command)?;
+                    println!("Applying Log [{}]: {} {}", index_to_apply, cmd.op, cmd.key);
+
+                    // 4. Eksekusi ke KV Store
+                    match cmd.op.as_str() {
+                        "set" => {
+                            if let Some(val) = cmd.value {
+                                self.storage.apply_kv(&cmd.key, &val)?;
+                            }
+                        },
+                        "del" => {
+                            self.storage.delete_kv(&cmd.key)?;
+                        },
+                        "append" => {
+                            // Logic: Read Old -> Concat -> Write New
+                            let old_val = self.storage.get_kv(&cmd.key)?.unwrap_or_default();
+                            let append_val = cmd.value.unwrap_or_default();
+                            let new_val = format!("{}{}", old_val, append_val);
+                            self.storage.apply_kv(&cmd.key, &new_val)?;
+                        },
+                        // "strln" adalah Read-Only operation, tidak perlu diaplikasikan ke storage
+                        // karena state tidak berubah. Client akan membaca hasilnya via GET/Execute langsung.
+                        _ => {}
+                    }
+                }
+            }
+
+            // 5. Update last_applied
+            let mut state = self.state.lock().await;
+            state.last_applied = index_to_apply;
+            
+            // Loop continue untuk cek apakah ada log berikutnya...
         }
         
         Ok(())

@@ -4,8 +4,12 @@ use axum::{
 };
 use std::sync::Arc;
 use serde_json::json;
+use tokio::sync::oneshot;
+
 use crate::core::node::RaftNode;
+use crate::core::events::InternalEvent;
 use common::dto::{ClientCmd, ClientResponse, AdminJoinCmd};
+
 
 /**
  * Setup Router untuk HTTP Server
@@ -26,9 +30,6 @@ pub fn app(node: Arc<RaftNode>) -> Router {
         .layer(Extension(node))
 }
 
-/**
- * Handler Ping
- */
 async fn handle_ping() -> Json<ClientResponse> {
     Json(ClientResponse {
         success: true,
@@ -38,91 +39,77 @@ async fn handle_ping() -> Json<ClientResponse> {
     })
 }
 
-/**
- * Handler Read (GET)
- */
+// Handler Read (GET) - Masih direct ke storage (Safe untuk Read)
 async fn handle_get_kv(
     Extension(node): Extension<Arc<RaftNode>>,
     Path(key): Path<String>,
 ) -> Json<ClientResponse> {
-    // TODO: Ganti dengan node.storage.get_kv(&key) saat sudah implementasi
-    println!("[HTTP] GET Key: {}", key);
+    
+    // Langsung baca storage karena Read-Only tidak perlu masuk Raft Log (untuk Linearizability Read nanti perlu ReadIndex)
+    let result = node.storage.get_kv(&key);
 
-    Json(ClientResponse {
-        success: true,
-        data: Some(format!("Mock-Value-{}", key)), // Mock response
-        error: None,
-        leader_redirect: None,
-    })
+    match result {
+        Ok(opt_val) => Json(ClientResponse {
+            success: true,
+            data: opt_val, // Return Some(val) atau None
+            error: None,
+            leader_redirect: None,
+        }),
+        Err(e) => Json(ClientResponse {
+            success: false,
+            data: None,
+            error: Some(e.to_string()),
+            leader_redirect: None,
+        })
+    }
 }
 
-/**
- * Handler Execute (SET, DEL, STRLN, APPEND)
- */
+// Handler Write (SET, DEL, etc) - Via Event Loop
 async fn handle_execute(
     Extension(node): Extension<Arc<RaftNode>>,
     Json(cmd): Json<ClientCmd>,
 ) -> Json<ClientResponse> {
-    println!("[HTTP] Execute Command: {} key={}", cmd.op, cmd.key);
+    // 1. Buat channel untuk menerima balasan dari Main Loop
+    let (tx, rx) = oneshot::channel();
 
-    // 1. Cek Leader (Mock: Asumsi kita Leader)
-    // if !node.state.lock().await.is_leader() { ... redirect ... }
-
-    // 2. Proses Logika
-    let (success, data, error) = match cmd.op.as_str() {
-        "set" => {
-            let val = cmd.value.clone().unwrap_or_default();
-            println!("Simulating SET {} = {}", cmd.key, val);
-            // node.replicate_log("SET", key, val)...
-            (true, None, None)
-        },
-        
-        "del" => {
-            println!("Simulating DEL {}", cmd.key);
-            // node.replicate_log("DEL", key, "")...
-            (true, None, None)
-        },
-        
-        "append" => {
-            let append_val = cmd.value.clone().unwrap_or_default();
-            println!("Simulating APPEND {} += {}", cmd.key, append_val);
-            // Logic: Read existing -> Concat -> Write new
-            // node.replicate_log("APPEND", key, append_val)...
-            (true, None, None)
-        },
-        
-        "strln" => {
-            println!("Simulating STRLN {}", cmd.key);
-            // Logic: Read existing -> Calculate Len -> Return
-            // let val = storage.get(key);
-            let mock_val = format!("Mock-Value-{}", cmd.key);
-            let len = mock_val.len();
-            (true, Some(len.to_string()), None)
-        },
-        
-        _ => (false, None, Some(format!("Unknown command: {}", cmd.op))),
+    // 2. Bungkus command ke dalam Event
+    let event = InternalEvent::ClientCommand {
+        cmd,
+        tx, // Node akan menggunakan tx ini untuk mengirim balik ClientResponse
     };
 
-    Json(ClientResponse {
-        success,
-        data,
-        error,
-        leader_redirect: None, 
-    })
+    // 3. Kirim ke Main Loop
+    if let Err(e) = node.event_tx.send(event).await {
+        return Json(ClientResponse {
+            success: false,
+            data: None,
+            error: Some(format!("Gagal mengirim event ke Raft Node: {}", e)),
+            leader_redirect: None,
+        });
+    }
+
+    // 4. Tunggu balasan (Await response)
+    match rx.await {
+        Ok(response) => Json(response),
+        Err(_) => Json(ClientResponse {
+            success: false,
+            data: None,
+            error: Some("Raft Node dropped the request (Timeout/Shutdown)".to_string()),
+            leader_redirect: None,
+        }),
+    }
 }
 
-/**
- * Handler Admin Join
- */
 async fn handle_admin_join(
     Extension(node): Extension<Arc<RaftNode>>,
     Json(cmd): Json<AdminJoinCmd>,
 ) -> Json<serde_json::Value> {
-    // Implementasi membership join logic
-    // node.membership.handle_join_to_cluster(...)
+    // Trigger join via gRPC client ke Leader
+    // Ini masih placeholder logika, idealnya Manager yang memanggil gRPC join langsung.
+    // Atau node ini memanggil dirinya sendiri.
     
     Json(json!({
         "status": "processing",
-        "leader_target": cmd.leader_addr
+        "info": "Fitur ini idealnya dipanggil via gRPC langsung ke Leader"
     }))
 }

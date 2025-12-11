@@ -123,3 +123,39 @@ async fn main() -> Result<()> {
     println!("Manager shutdown complete.");
     Ok(())
 }
+
+// mod docker;
+// mod monitor;
+// mod ui; 
+
+// use anyhow::Result;
+// use tokio::sync::mpsc;
+// use common::events::MonitorEvent;
+// use crate::monitor::MonitorServer;
+// use crate::docker::DockerOps;
+// use crate::ui::App;
+
+// #[tokio::main]
+// async fn main() -> Result<()> {
+//     // 1. Setup Docker Client
+//     // Pastikan docker-compose.yml ada di root project saat manager dijalankan
+//     let docker = DockerOps::new("./docker-compose.yml", "raft-node").await?;
+    
+//     // 2. Channel Event (Monitor -> UI)
+//     let (tx, rx) = mpsc::channel::<MonitorEvent>(1000);
+
+//     // 3. Spawn Monitor Server (Port 9000 sesuai default config server)
+//     let monitor = MonitorServer::new(9000, tx);
+//     tokio::spawn(async move {
+//         if let Err(e) = monitor.run().await {
+//             eprintln!("Monitor Server CRASH: {}", e);
+//         }
+//     });
+
+//     // 4. Run UI (Blocking Main Thread)
+//     // UI mengambil alih terminal (TUI) dan menerima event dari rx
+//     let mut app = App::new(docker, rx);
+//     app.run_tui().await?;
+
+//     Ok(())
+// }

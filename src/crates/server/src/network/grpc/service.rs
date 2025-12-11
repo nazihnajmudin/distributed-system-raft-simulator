@@ -5,6 +5,7 @@ use crate::core::node::RaftNode;
 use crate::consensus::election::ElectionHandler;
 use crate::consensus::replication::ReplicationHandler;
 use crate::consensus::membership::MembershipHandler;
+use crate::utils::parse_node_id;
 
 use super::raft_proto::raft_service_server::RaftService;
 use super::raft_proto::{
@@ -64,9 +65,15 @@ impl RaftService for RaftServiceManager {
     ) -> Result<Response<JoinResponse>, Status> {
         let req = request.into_inner();
         
+        let numeric_id = parse_node_id(&req.node_id);
+        if numeric_id == 0 {
+            return Err(Status::invalid_argument("Invalid Node ID format"));
+        }
+
         // Teruskan ke MembershipLogic
         match self.node.handle_join_request(
-            req.node_id.parse().unwrap_or(0), 
+            // req.node_id.parse().unwrap_or(0), 
+            numeric_id, 
             req.node_address
         ).await {
             Ok(success) => {

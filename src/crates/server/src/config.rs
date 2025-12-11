@@ -1,4 +1,5 @@
 use std::env;
+use crate::utils::parse_node_id;
 
 /**
  * Server Configuration
@@ -27,11 +28,16 @@ pub struct Config {
 impl Config {
     /// Memuat konfigurasi dari Environment Variables
     pub fn load() -> Self {
+        let node_id_str = env::var("NODE_ID").unwrap_or_else(|_| "1".to_string());
+        let node_id = parse_node_id(&node_id_str);
+        let final_id = if node_id == 0 { 1 } else { node_id };
+        
         return Self {
-            node_id: env::var("NODE_ID")
-                .unwrap_or_else(|_| "1".to_string())
-                .parse()
-                .expect("NODE_ID harus berupa angka (u64)"),
+            // node_id: env::var("NODE_ID")
+            //     .unwrap_or_else(|_| "1".to_string())
+            //     .parse()
+            //     .expect("NODE_ID harus berupa angka (u64)"),
+            node_id: final_id,
 
             node_addr: env::var("NODE_ADDR").unwrap_or_else(|_| "0.0.0.0:50051".to_string()),
             http_addr: env::var("HTTP_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string()),

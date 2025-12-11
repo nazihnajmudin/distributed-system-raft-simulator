@@ -1,6 +1,7 @@
-version: '3.8'
+# version: '3.8'
 
 x-node-defaults: &node-defaults
+  build: .
   image: raft-simulator
   command: ["server"]
   cap_add:
@@ -76,14 +77,6 @@ services:
     environment:
       - NODE_ID=node-7
       
-  node-7:
-    <<: *node-defaults
-    hostname: node-7
-    volumes:
-      - ./data/node-7:/app/data
-    environment:
-      - NODE_ID=node-7
-      
   node-8:
     <<: *node-defaults
     hostname: node-8
@@ -115,6 +108,10 @@ services:
       - "8080:8080" # UI/Monitor Port - excluded from chaos
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock # Access host docker
+      - ./docker-compose.yml:/usr/local/bin/docker-compose.yml
+    # Untuk TUI
+    stdin_open: true # setara dengan flag -i (interactive)
+    tty: true        # setara dengan flag -t (pseudo-tty)
     networks:
       - cluster-net
     depends_on:

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use crate::core::node::RaftNode;
+use anyhow::Result;
+use crate::{core::node::RaftNode, network::grpc::{client::RaftClient, raft_proto::JoinRequest}};
 use crate::core::events::InternalEvent;
 use common::dto::{ClientCmd, ClientResponse, AdminJoinCmd};
 
@@ -104,12 +105,46 @@ async fn handle_admin_join(
     Extension(node): Extension<Arc<RaftNode>>,
     Json(cmd): Json<AdminJoinCmd>,
 ) -> Json<serde_json::Value> {
-    // Trigger join via gRPC client ke Leader
-    // Ini masih placeholder logika, idealnya Manager yang memanggil gRPC join langsung.
-    // Atau node ini memanggil dirinya sendiri.
     
+    let target_leader_addr = cmd.leader_addr.clone();
+    let my_node_id = node.id.to_string();
+    let my_addr = node.grpc_addr.clone(); // Alamat gRPC kita sendiri
+
+    println!("[Admin] Menginisiasi Join ke Leader: {}", target_leader_addr);
+    let addr_for_task = target_leader_addr.clone();
+
+    // Spawn task agar HTTP request tidak blocking lama
+    tokio::spawn(async move {
+        // 1. Connect ke Leader Target
+        match RaftClient::connect(addr_for_task.clone()).await {
+            Ok(mut client) => {
+                // 2. Buat Request
+                let req = JoinRequest {
+                    node_id: my_node_id,
+                    node_address: my_addr,
+                };
+
+                // 3. Kirim RPC
+                match client.send_join_cluster(req).await {
+                    Ok(resp) => {
+                        if resp.success {
+                            println!("BERHASIL Join ke Cluster via {}", addr_for_task);
+                            // Logika tambahan nanti: Update config lokal
+                        } else {
+                            println!("DITOLAK Leader. Hint: {}", resp.leader_hint);
+                            // Idealnya: Retry ke leader_hint
+                        }
+                    },
+                    Err(e) => println!("Gagal kirim RPC Join: {}", e),
+                }
+            },
+            Err(e) => println!("Gagal connect ke Leader {}: {}", addr_for_task, e),
+        }
+    });
+    
+    // Return respons cepat ke Manager (bahwa proses sudah dimulai)
     Json(json!({
-        "status": "processing",
-        "info": "Fitur ini idealnya dipanggil via gRPC langsung ke Leader"
+        "status": "initiated",
+        "target": target_leader_addr
     }))
 }

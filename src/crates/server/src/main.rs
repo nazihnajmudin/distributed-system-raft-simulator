@@ -59,10 +59,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 7. Spawn gRPC Server Task (Background)
     let grpc_node = node.clone();
     let grpc_addr = config.node_addr.parse::<SocketAddr>()?;
-    
-    // TODO: RaftServiceManager di service.rs perlu diupdate agar menerima Arc<RaftNode>
-    // Untuk saat ini, kode ini akan error sampai Langkah 2 (Integrasi Network) dilakukan.
-    // Saya tulis implementasi idealnya:
     let raft_service = RaftServiceManager::new(grpc_node.clone()); 
     
     tokio::spawn(async move {

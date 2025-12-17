@@ -1,6 +1,8 @@
 use tonic::{Request, Response, Status};
 use std::sync::Arc;
 
+// WAFI 
+
 use crate::core::node::RaftNode;
 use crate::consensus::election::ElectionHandler;
 use crate::consensus::replication::ReplicationHandler;
@@ -34,10 +36,10 @@ impl RaftService for RaftServiceManager {
         let req = request.into_inner();
         
         // Teruskan ke ElectionLogic di core/consensus/election.rs
-        match self.node.handle_request_vote(req).await {
+        match self.node.handleRequestVote(req).await {
             Ok(resp) => Ok(Response::new(resp)),
             Err(e) => {
-                println!("Error handling RequestVote: {}", e);
+                println!("Gagal menangani RequestVote: {}", e);
                 Err(Status::internal(e.to_string()))
             }
         }
@@ -50,10 +52,10 @@ impl RaftService for RaftServiceManager {
         let req = request.into_inner();
         
         // Logika Heartbeat vs Data Log sudah dihandle di dalam handle_append_entries
-        match self.node.handle_append_entries(req).await {
+        match self.node.handleAppendEntries(req).await {
             Ok(resp) => Ok(Response::new(resp)),
             Err(e) => {
-                println!("Error handling AppendEntries: {}", e);
+                println!("Gagal menangani AppendEntries: {}", e);
                 Err(Status::internal(e.to_string()))
             }
         }
@@ -71,7 +73,7 @@ impl RaftService for RaftServiceManager {
         }
 
         // Teruskan ke MembershipLogic
-        match self.node.handle_join_request(
+        match self.node.handleJoinRequest(
             // req.node_id.parse().unwrap_or(0), 
             numeric_id, 
             req.node_address
@@ -86,7 +88,7 @@ impl RaftService for RaftServiceManager {
                 }))
             },
             Err(e) => {
-                println!("Error handling JoinRequest: {}", e);
+                println!("Gagal menangani JoinRequest: {}", e);
                 Err(Status::internal(e.to_string()))
             }
         }

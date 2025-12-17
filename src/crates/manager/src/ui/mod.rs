@@ -1,7 +1,6 @@
 /// Modul UI untuk Terminal User Interface (TUI) Manager
 /// Menyediakan real-time visualization dan kontrol untuk Raft cluster
 /// Terintegrasi dengan Docker operations untuk membership change
-
 pub mod app;
 pub mod widgets;
 

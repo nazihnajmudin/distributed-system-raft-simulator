@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
+// NAZIH
+
 /**
  * Enum Role Node dalam Raft
  */
@@ -24,7 +26,7 @@ pub struct RaftState {
     /// Term saat ini (monotonically increasing)
     pub current_term: u64,
     /// ID kandidat yang menerima vote dari node ini di term saat ini
-    pub voted_for: Option<u64>,
+    pub voted_for: Option<String>,
 
     /**
      * Volatile State (Semua Node)

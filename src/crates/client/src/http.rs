@@ -1,8 +1,10 @@
+use anyhow::{anyhow, Result};
 use common::dto::{ClientCmd, ClientResponse};
-use anyhow::{Result, anyhow};
 use reqwest::Client;
 use std::time::Duration;
 use std::vec::Vec;
+
+// LUKAS
 
 /// Client HTTP untuk komunikasi dengan Raft cluster
 /// Menangani auto-redirect dan failover sesuai dengan leader-follower scheme
@@ -28,13 +30,13 @@ impl RaftHttpClient {
         if servers.is_empty() {
             return Err(anyhow!("Daftar server tidak boleh kosong"));
         }
-        
+
         let timeout = Duration::from_secs(timeout_secs);
         let http_client = Client::builder()
             .timeout(timeout)
             .user_agent("raft-client/1.0")
             .build()?;
-            
+
         // TODO: Format alamat dengan http prefix jika belum ada
         let formatted_servers: Vec<String> = servers
             .iter()
@@ -46,10 +48,10 @@ impl RaftHttpClient {
                 }
             })
             .collect();
-            
+
         // Gunakan server pertama sebagai leader awal untuk bootstrap
         let current_leader = formatted_servers[0].clone();
-        
+
         Ok(Self {
             current_leader,
             known_servers: formatted_servers,
@@ -67,7 +69,7 @@ impl RaftHttpClient {
     pub async fn send_command(&mut self, cmd: ClientCmd) -> Result<ClientResponse> {
         let mut attempts = 0;
         let max_attempts = self.known_servers.len() * 3; // Coba semua node beberapa kali
-        
+
         loop {
             attempts += 1;
             if attempts > max_attempts {
@@ -76,12 +78,15 @@ impl RaftHttpClient {
                     max_attempts
                 ));
             }
-            
+
             // TODO: Log attempt jika verbose mode
             if self.verbose {
-                println!("[Percobaan {}] Mengirim {} ke: {}", attempts, cmd.op, self.current_leader);
+                println!(
+                    "[Percobaan {}] Mengirim {} ke: {}",
+                    attempts, cmd.op, self.current_leader
+                );
             }
-            
+
             // Logic sesuai komentar asli:
             // 1. POST to self.current_leader
             match self.try_request(&cmd).await {
@@ -96,7 +101,7 @@ impl RaftHttpClient {
                         self.update_leader(leader_addr.clone());
                         continue;
                     }
-                    
+
                     // Response berhasil tanpa redirect
                     if self.verbose {
                         println!("[Sukses] Response dari leader: {}", self.current_leader);
@@ -113,7 +118,7 @@ impl RaftHttpClient {
             }
         }
     }
-    
+
     /// Mencoba mengirim HTTP request ke current leader
     /// param cmd: Command yang akan dikirim
     /// return: Result berisi ClientResponse atau error
@@ -124,41 +129,34 @@ impl RaftHttpClient {
             "get" => format!("/kv/{}", cmd.key),
             _ => "/execute".to_string(), // Endpoint untuk write operations sesuai dengan server/network/rest.rs
         };
-        
+
         let url = format!("{}{}", self.current_leader, endpoint);
-        
+
         // TODO: Pilih method HTTP berdasarkan operasi
         let response = match cmd.op.as_str() {
             "get" | "ping" => {
                 // GET request untuk read operations
-                self.http_client
-                    .get(&url)
-                    .send()
-                    .await?
+                self.http_client.get(&url).send().await?
             }
             _ => {
                 // POST request untuk write operations (terintegrasi dengan /execute endpoint)
-                self.http_client
-                    .post(&url)
-                    .json(cmd)
-                    .send()
-                    .await?
+                self.http_client.post(&url).json(cmd).send().await?
             }
         };
-        
+
         // TODO: Parse response dan handle status code
         if response.status().is_success() {
             let client_response: ClientResponse = response.json().await?;
             Ok(client_response)
         } else {
             Err(anyhow!(
-                "Server merespons dengan status error: {} - {}", 
+                "Server merespons dengan status error: {} - {}",
                 response.status(),
                 response.status().canonical_reason().unwrap_or("Unknown")
             ))
         }
     }
-    
+
     /// Update alamat leader saat ini berdasarkan redirect response
     /// param leaderAddr: Alamat leader baru dari redirect
     fn update_leader(&mut self, leader_addr: String) {
@@ -168,9 +166,9 @@ impl RaftHttpClient {
         } else {
             format!("http://{}", leader_addr)
         };
-        
+
         self.current_leader = formatted_addr.clone();
-        
+
         // TODO: Tambahkan ke known servers jika server baru (untuk membership change)
         if !self.known_servers.contains(&formatted_addr) {
             self.known_servers.push(formatted_addr);
@@ -179,42 +177,46 @@ impl RaftHttpClient {
             }
         }
     }
-    
+
     /// Beralih ke server lain secara acak untuk failover
     fn try_next_server(&mut self) {
         if self.known_servers.len() <= 1 {
             return; // Tidak ada server lain untuk dicoba
         }
-        
+
         // TODO: Ambil server selain current leader untuk failover
-        let other_servers: Vec<String> = self.known_servers
+        let other_servers: Vec<String> = self
+            .known_servers
             .iter()
             .filter(|&s| s != &self.current_leader)
             .cloned()
             .collect();
-            
+
         if !other_servers.is_empty() {
             // Pilih server pertama yang tersedia (simple round robin)
             let next_server = &other_servers[0];
             if self.verbose {
-                println!("[Failover] Beralih dari {} ke {}", self.current_leader, next_server);
+                println!(
+                    "[Failover] Beralih dari {} ke {}",
+                    self.current_leader, next_server
+                );
             }
             self.current_leader = next_server.clone();
         }
     }
-    
+
     /// Mendapatkan alamat leader saat ini
     /// return: String alamat leader yang sedang aktif
     pub fn get_current_leader(&self) -> &str {
         &self.current_leader
     }
-    
+
     /// Mendapatkan daftar semua server yang diketahui
     /// return: Reference ke vector alamat server
     pub fn get_known_servers(&self) -> &Vec<String> {
         &self.known_servers
     }
-    
+
     /// Menambahkan server baru ke daftar known servers (untuk membership change)
     /// param serverAddr: Alamat server baru yang akan ditambahkan
     pub fn add_server(&mut self, server_addr: String) {
@@ -224,7 +226,7 @@ impl RaftHttpClient {
         } else {
             format!("http://{}", server_addr)
         };
-        
+
         // TODO: Validasi dan tambahkan server baru
         if !self.known_servers.contains(&formatted_addr) {
             self.known_servers.push(formatted_addr);

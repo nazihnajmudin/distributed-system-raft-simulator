@@ -1,0 +1,49 @@
+Memulai Raft Node 1 pada gRPC: 127.0.0.1:50051, HTTP: 127.0.0.1:3000
+Node 1 menjalankan loop logika...
+Node 1 timeout pemilihan! Memulai election...
+[1] Pemilihan dimulai (term 1)
+[1] Menjadi LEADER (mayoritas segera: 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "set", key: "k1", value: Some("satu") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "set", key: "k1", value: Some("satu") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "append", key: "k1", value: Some("dua") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "strln", key: "k1", value: None }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "del", key: "k1", value: None }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "set", key: "k1", value: Some("satu") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "append", key: "k1", value: Some("dua") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "set", key: "k1", value: Some("satu") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "append", key: "k1", value: Some("dua") }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "strln", key: "k1", value: None }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)
+[RaftNode] propose dipanggil dengan cmd=ClientCmd { op: "del", key: "k1", value: None }
+Leader mengusulkan indeks log: 1 (Term 1)
+[RaftNode] respons pending disimpan untuk indeks 1
+Leader melakukan commit indeks 1 segera (direplikasi 1/1)

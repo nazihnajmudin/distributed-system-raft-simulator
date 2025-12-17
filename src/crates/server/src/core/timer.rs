@@ -2,6 +2,8 @@ use std::{fmt::Debug, time::Duration};
 use rand::Rng;
 use tokio::time::Instant;
 
+// WAFI
+
 /**
  * Trait untuk mengelola Raft Timers
  */

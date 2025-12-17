@@ -1,5 +1,7 @@
 syntax = "proto3";
 
+// WAFI
+
 package raft;
 
 // Service internal komunikasi antar Node Raft

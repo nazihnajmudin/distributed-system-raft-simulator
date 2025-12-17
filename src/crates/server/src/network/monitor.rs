@@ -5,6 +5,8 @@ use common::events::MonitorEvent;
 use std::time::Duration;
 use anyhow::Result;
 
+// WAFI
+
 /**
  * Client TCP yang berjalan di background pada setiap Server.
  * Bertugas menghubungkan diri ke Manager dan mengirim stream logs.

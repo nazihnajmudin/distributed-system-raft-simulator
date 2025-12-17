@@ -1,9 +1,11 @@
+use anyhow::{anyhow, Result};
+use common::events::MonitorEvent;
+use serde_json;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use common::events::MonitorEvent;
-use anyhow::{Result, anyhow};
-use serde_json;
+
+// LUKAS
 
 /**
  * Server TCP untuk menerima log dan events dari Raft Nodes
@@ -36,14 +38,14 @@ impl MonitorServer {
     pub async fn run(&self) -> Result<()> {
         let bind_addr = format!("0.0.0.0:{}", self.port);
         let listener = TcpListener::bind(&bind_addr).await?;
-        
+
         println!("Monitor server listening on {}", bind_addr);
-        
+
         loop {
             match listener.accept().await {
                 Ok((stream, addr)) => {
                     println!("New connection from: {}", addr);
-                    
+
                     // TODO: Handle setiap connection dalam task terpisah untuk concurrent processing
                     let sender_clone = self.sender.clone();
                     tokio::spawn(async move {
@@ -60,7 +62,7 @@ impl MonitorServer {
             }
         }
     }
-    
+
     /// Handle individual TCP connection dari satu node
     /// param stream: TCP stream dari node yang terkoneksi
     /// param sender: Channel untuk forward events ke UI
@@ -71,10 +73,10 @@ impl MonitorServer {
     ) -> Result<()> {
         let mut reader = BufReader::new(stream);
         let mut line_buffer = String::new();
-        
+
         loop {
             line_buffer.clear();
-            
+
             // TODO: Baca line dari TCP stream (events dikirim per line)
             match reader.read_line(&mut line_buffer).await {
                 Ok(0) => {
@@ -86,7 +88,7 @@ impl MonitorServer {
                     if line.is_empty() {
                         continue;
                     }
-                    
+
                     // TODO: Parse JSON line menjadi MonitorEvent sesuai dengan common::events
                     match Self::parse_monitor_event(line) {
                         Ok(event) => {
@@ -106,36 +108,35 @@ impl MonitorServer {
                 }
             }
         }
-        
+
         Ok(())
     }
-    
+
     /// Parse string JSON menjadi MonitorEvent
     /// param line: Line JSON dari TCP stream
     /// return: MonitorEvent yang berhasil di-parse atau error
     fn parse_monitor_event(line: &str) -> Result<MonitorEvent> {
-        serde_json::from_str(line)
-            .map_err(|e| anyhow!("JSON parse error: {}", e))
+        serde_json::from_str(line).map_err(|e| anyhow!("JSON parse error: {}", e))
     }
-    
+
     /// Mendapatkan port yang sedang digunakan server
     /// return: Port number yang sedang di-listen
     pub fn get_port(&self) -> u16 {
         self.port
     }
-    
+
     /// Membuat test event untuk debugging dan testing
     /// param nodeId: ID node pengirim
     /// param message: Pesan test
     /// return: MonitorEvent untuk testing purposes
     pub fn create_test_event(nodeId: String, message: String) -> MonitorEvent {
         use std::time::{SystemTime, UNIX_EPOCH};
-        
+
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-            
+
         MonitorEvent {
             timestamp,
             node_id: nodeId,
@@ -196,10 +197,10 @@ impl MonitorServer {
 //             line.clear();
 //             // Baca sampai ketemu newline ('\n')
 //             let bytes_read = reader.read_line(&mut line).await?;
-            
+
 //             if bytes_read == 0 {
 //                 // End of Frame (Node putus koneksi)
-//                 break; 
+//                 break;
 //             }
 
 //             // Parse JSON

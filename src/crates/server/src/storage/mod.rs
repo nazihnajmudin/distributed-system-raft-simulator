@@ -21,6 +21,9 @@ pub trait StorageEngine: Send + Sync + Debug {
     /// @param node_id ID node yang kita vote
     fn set_voted_for(&self, node_id: Option<u64>) -> Result<()>;
 
+    /// Atomic Persistence untuk Hard State
+    fn save_hard_state(&self, term: u64, voted_for: Option<u64>) -> Result<()>;
+
     /// @param entry Log entry binary (protobuf serialized)
     fn append_log(&self, index: u64, entry: &[u8]) -> Result<()>;
 
@@ -30,6 +33,9 @@ pub trait StorageEngine: Send + Sync + Debug {
 
     /// @return Index log terakhir yang tersimpan
     fn last_log_index(&self) -> Result<u64>;
+
+    /// Menghapus log mulai dari index tertentu sampai akhir (Log Truncation)
+    fn delete_logs_from(&self, from_index: u64) -> Result<()>;
 
     /// Menyimpan state machine aplikasi (Key-Value)
     /// @param key Kunci data

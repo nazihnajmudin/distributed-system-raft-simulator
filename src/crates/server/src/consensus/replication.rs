@@ -1,4 +1,5 @@
 use std::cmp;
+use std::time::Instant;
 
 use anyhow::Result;
 use common::dto::ClientCmd;
@@ -31,7 +32,7 @@ pub trait ReplicationHandler {
      * Jika sukses: update match_index & next_index, cek commit index
      * Jika gagal: kurangi next_index, retry
      */
-    async fn on_append_entries_response(&self, peer_id: u64, response: AppendEntriesResponse) -> Result<()>;
+    async fn on_append_entries_response(&self, peer_id: u64, response: AppendEntriesResponse, msg_match_index: u64) -> Result<()>;
     
     /// Menerapkan log yang sudah commit ke State Machine (KV Store)
     async fn apply_to_state_machine(&self) -> Result<()>;
@@ -47,27 +48,19 @@ impl ReplicationHandler for RaftNode {
             return Ok(());
         }
 
-        // Iterasi peers
-        // Note: state.peers is HashSet<u64>, self.peers is HashMap<u64, RaftClient>
         for peer_id in &state.peers {
             let peer_id = *peer_id;
-            
-            // Dapatkan client connection
-            // Jika koneksi belum ada (misal node baru join), skip dulu
-            let client_opt = self.peers.get(&peer_id).cloned();
+            // Get client from DashMap
+            let client_opt = self.peers.get(&peer_id).map(|c| c.value().clone());
             if client_opt.is_none() { continue; }
             let mut client = client_opt.unwrap();
 
-            // 1. Snapshot State untuk peer ini
             let next_idx = *state.next_index.get(&peer_id).unwrap_or(&1);
             let last_log_index = self.storage.last_log_index()?;
 
-            // 2. Siapkan entries
             let mut entries = Vec::new();
             if last_log_index >= next_idx {
-                // Limit batch size agar tidak terlalu besar (misal max 100 entries)
                 let end_idx = cmp::min(last_log_index, next_idx + 100); 
-                
                 for i in next_idx..=end_idx {
                     if let Some(entry_bytes) = self.storage.get_log(i)? {
                         let entry = LogEntry::decode(&entry_bytes[..])?;
@@ -76,10 +69,14 @@ impl ReplicationHandler for RaftNode {
                 }
             }
 
-            // 3. Metadata
             let prev_log_index = next_idx - 1;
             let prev_log_term = self.get_log_term(prev_log_index)?;
             
+            // [BARU] Hitung index terakhir yang dikirim dalam batch ini
+            // Jika entries kosong (heartbeat), match index tetap di prev_log_index
+            let entries_len = entries.len() as u64;
+            let msg_match_index = prev_log_index + entries_len;
+
             let request = AppendEntriesRequest {
                 term: state.current_term,
                 leader_id: self.id,
@@ -87,25 +84,21 @@ impl ReplicationHandler for RaftNode {
                 prev_log_term,
                 leader_commit: state.commit_index,
                 entries,
+                sender_id: self.id,
             };
 
-            let tx = self.event_tx.clone(); // Clone channel
-
-            // 4. Kirim Async
+            let tx = self.event_tx.clone();
             tokio::spawn(async move {
                 match client.send_append_entries(request).await {
                     Ok(resp) => {
                         let event = InternalEvent::AppendEntriesResult {
                             peer_id,
                             response: resp,
+                            msg_match_index, // Pass context ke event loop
                         };
                         let _ = tx.send(event).await;
                     },
-                    Err(e) => {
-                        // SKIP DULU
-                        // Logging error (bisa dibuat event LogError jika mau ditampilkan di manager)
-                        // println!("Gagal AE ke {}: {}", peer_id, e);
-                    }
+                    Err(_) => {}
                 };
             });
         }
@@ -116,7 +109,6 @@ impl ReplicationHandler for RaftNode {
     async fn handle_append_entries(&self, request: AppendEntriesRequest) -> Result<AppendEntriesResponse> {
         let mut state = self.state.lock().await;
 
-        // 1. Reply false if term < currentTerm
         if request.term < state.current_term {
             return Ok(AppendEntriesResponse {
                 term: state.current_term,
@@ -126,79 +118,66 @@ impl ReplicationHandler for RaftNode {
             });
         }
 
-        // 2. Jika term valid, reset heartbeat & update state
-        state.current_term = request.term;
-        state.role = RaftRole::Follower;
-        state.leader_id = Some(request.leader_id);
-        self.storage.set_term(state.current_term)?;
+        // UPDATED: Logic Safe Persistence
+        if request.term > state.current_term {
+            state.current_term = request.term;
+            state.voted_for = None; // Reset vote karena term baru
+            // Atomic persist
+            self.storage.save_hard_state(state.current_term, None)?;
+        }
+        // Jika term sama, state.voted_for tidak berubah
 
-        // Reset Timer
+        state.role = RaftRole::Follower;
+        state.leader_id = Some(request.leader_id); 
+        
         {
             let mut timer = self.timer.lock().await;
             timer.reset_election_timer();
         }
 
-        // 3. Reply false if log doesn't contain an entry at prevLogIndex whose term matches prevLogTerm
         let last_log_index = self.storage.last_log_index()?;
-        
-        // Drop lock untuk akses storage helper
         let current_term = state.current_term;
         drop(state);
-        
+
         if request.prev_log_index > last_log_index {
-            // Kita bahkan tidak punya log sampai index itu
-            let term = self.storage.get_term()?; // Ambil term lagi krn drop lock
             return Ok(AppendEntriesResponse {
                 term: current_term,
                 success: false,
-                conflict_index: last_log_index + 1, // Hint utk leader
+                conflict_index: last_log_index + 1,
                 conflict_term: 0,
             });
         }
         
-        // Cek Term pada prev_log_index
         let my_prev_term = self.get_log_term(request.prev_log_index)?;
         if my_prev_term != request.prev_log_term {
-             let current_term = self.storage.get_term()?;
              return Ok(AppendEntriesResponse {
                 term: current_term,
                 success: false,
-                conflict_index: request.prev_log_index, // Retry dari sini
+                conflict_index: request.prev_log_index,
                 conflict_term: my_prev_term,
             });
         }
 
-        // 4. Jika ada entries baru (Bukan sekadar Heartbeat)
         let entries_count = request.entries.len() as u64;
         for entry in request.entries {
-            // Logic: Jika ada entry di index ini tapi term beda, hapus existing dan semua setelahnya.
-            let idx = entry.index;
-            let existing_term = self.get_log_term(idx)?;
-
-            if existing_term > 0 && existing_term != entry.term {
-                println!("Conflict di index {}. Overwriting...", idx);
-                // Sled tidak punya "delete range", jadi kita overwrite saja nanti.
-                // Tapi idealnya kita hapus "future logs" agar bersih.
-                // Untuk implementation simple, kita timpa (append_log overwrite key).
+            let existing_term = self.get_log_term(entry.index)?;
+            if existing_term != 0 && existing_term != entry.term {
+                println!("Conflict di index {}. Existing Term: {}, New Term: {}. Truncating...", 
+                    entry.index, existing_term, entry.term);
+                self.storage.delete_logs_from(entry.index)?;
             }
-            
-            // Encode ulang ke bytes (karena storage kita simpan bytes)
             let mut bytes = Vec::new();
             entry.encode(&mut bytes)?;
-            self.storage.append_log(idx, &bytes)?;
+            self.storage.append_log(entry.index, &bytes)?;
         }
 
-        // 5. Update Commit Index
-        let mut state = self.state.lock().await; // Lock lagi
+        let mut state = self.state.lock().await;
         if request.leader_commit > state.commit_index {
-            // commitIndex = min(leaderCommit, index of last new entry)
-            let last_new_entry = request.prev_log_index + entries_count; // Estimasi index terakhir
+            let last_new_entry = request.prev_log_index + entries_count; 
             state.commit_index = cmp::min(request.leader_commit, last_new_entry);
-            
-            // Drop lock state sebelum panggil apply karena apply juga butuh lock
             drop(state); 
             if let Err(e) = self.apply_to_state_machine().await {
-                println!("Error applying to state machine: {}", e);
+                println!("Error apply: {}", e);
             }
         }
 
@@ -210,83 +189,54 @@ impl ReplicationHandler for RaftNode {
         })
     }
 
-    async fn on_append_entries_response(&self, peer_id: u64, response: AppendEntriesResponse) -> Result<()> {
+    async fn on_append_entries_response(&self, peer_id: u64, response: AppendEntriesResponse, msg_match_index: u64) -> Result<()> {
         let mut state = self.state.lock().await;
-
-        // 1. Cek Term: Jika follower punya term lebih tinggi, kita turun jadi Follower
+        
         if response.term > state.current_term {
             state.current_term = response.term;
             state.role = RaftRole::Follower;
             state.voted_for = None;
-            self.storage.set_term(state.current_term)?;
-            self.storage.set_voted_for(None)?;
+            self.storage.save_hard_state(state.current_term, None)?;
             return Ok(());
         }
+        
+        if state.role != RaftRole::Leader { return Ok(()); }
 
-        if state.role != RaftRole::Leader {
-            return Ok(());
-        }
+        // [BARU] Update Last Ack Time (Untuk Lease Check)
+        // Kita update setiap kali dapat respon dari term ini (sukses/gagal tetap berarti kontak hidup)
+        state.last_ack.insert(peer_id, Instant::now());
 
         if response.success {
-            // 2. Log Replication Sukses
-            // Update match_index dan next_index untuk peer tersebut
-            // Kita butuh tahu berapa banyak entry yang tadi dikirim.
-            // Karena kita tidak menyimpan context request di sini, kita estimasi:
-            // match_index = match_index + entries.len() (Idealnya context dipassing).
-            
-            // Simplifikasi: set match_index ke last_log_index kita SAAT INI (optimistic)
-            // Atau logic yang lebih robust: update berdasarkan index log terakhir yang kita punya.
-            let last_idx = self.storage.last_log_index()?;
-            
-            // Update state
-            state.match_index.insert(peer_id, last_idx);
-            state.next_index.insert(peer_id, last_idx + 1);
-
-            // 3. Cek Commit Index (Quorum Check)
-            // Cari N sedemikian rupa sehingga N > commit_index,
-            // log[N].term == current_term, dan match_index[i] >= N untuk mayoritas peer.
-            let mut match_indexes: Vec<u64> = state.match_index.values().cloned().collect();
-            match_indexes.push(last_idx); // Tambahkan diri sendiri
-            match_indexes.sort_unstable(); // Sort ascending
-
-            // Ambil median (titik quorum)
-            // [1, 2, 5, 5, 6] -> quorum idx = 2 (nilai 5)
-            let quorum_idx = match_indexes.len() / 2; 
-            let n = match_indexes[quorum_idx]; // Ini adalah index yang direplikasi di mayoritas
-
-            if n > state.commit_index {
-                drop(state); // Drop lock state dulu
-                let log_term = self.get_log_term(n)?;
-                let mut state = self.state.lock().await; // Lock lagi
-
-                if log_term == state.current_term {
-                    let old_commit_index = state.commit_index;
-                    state.commit_index = n;
-                    println!("Leader Commit Index naik ke {}", state.commit_index);
-                    
-                    // Notify Clients yang menunggu
-                    drop(state);
-                    self.notify_pending_clients(old_commit_index, n).await;
-
-                    // Apply ke DB Leader sendiri
-                    if let Err(e) = self.apply_to_state_machine().await {
-                        println!("Leader failed to apply state: {}", e);
-                    }
-                }
+            let current_match = *state.match_index.get(&peer_id).unwrap_or(&0);
+            if msg_match_index > current_match {
+                state.match_index.insert(peer_id, msg_match_index);
+                state.next_index.insert(peer_id, msg_match_index + 1);
             }
 
-        } else {
-            // 4. Log Replication Gagal (Inconsistency)
-            // Mundurkan next_index agar leader mengirim log yang lebih lama (backtracking)
-            let current_next = *state.next_index.get(&peer_id).unwrap_or(&1);
-            let new_next = if current_next > 1 { current_next - 1 } else { 1 };
-            
-            state.next_index.insert(peer_id, new_next);
-            println!("Log conflict dengan {}. Backtracking next_index ke {}", peer_id, new_next);
-            
-            // Di run loop berikutnya, leader akan mengirim ulang dengan index lebih rendah.
-        }
+            let mut match_indexes: Vec<u64> = state.match_index.values().cloned().collect();
+            let my_last_log = self.storage.last_log_index()?;
+            match_indexes.push(my_last_log); 
+            match_indexes.sort_unstable(); 
+            let quorum_idx = (match_indexes.len() - 1) / 2; 
+            let n = match_indexes[quorum_idx]; 
 
+            if n > state.commit_index {
+                drop(state);
+                let log_term = self.get_log_term(n)?;
+                let mut state = self.state.lock().await;
+                if log_term == state.current_term && state.role == RaftRole::Leader {
+                    let old_commit = state.commit_index;
+                    state.commit_index = n;
+                    drop(state); 
+                    self.notify_pending_clients(old_commit, n).await;
+                    let _ = self.apply_to_state_machine().await;
+                }
+            }
+        } else {
+            let next = *state.next_index.get(&peer_id).unwrap_or(&1);
+            let new_next = if response.conflict_index > 0 { response.conflict_index } else { if next > 1 { next - 1 } else { 1 } };
+            state.next_index.insert(peer_id, new_next);
+        }
         Ok(())
     }
 

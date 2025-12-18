@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use common::dto::{ClientCmd, ClientResponse};
 use prost::Message;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use dashmap::DashMap; // Import DashMap
+
 use crate::config::Config;
 use crate::core::timer::{RaftTimer, TimerImpl};
 use crate::network::grpc::client::RaftClient;
 use crate::network::grpc::raft_proto::LogEntry;
-use crate::consensus::election::ElectionHandler;
 use crate::storage::StorageEngine;
 use crate::core::state::{RaftState, RaftRole};
 use crate::core::events::InternalEvent;
@@ -16,14 +17,13 @@ use anyhow::Result;
 
 /**
  * Struktur Utama Node Raft
- * Bertugas mengorkestrasi komponen (Timer, Network, Storage, State)
  */
 #[derive(Debug)]
 pub struct RaftNode {
     /// Identitas Node
     pub id: u64,
-    pub http_addr: String,  // Alamat untuk Client/Manager (HTTP)
-    pub grpc_addr: String,  // Alamat internal Raft (gRPC)
+    pub http_addr: String,
+    pub grpc_addr: String,
 
     /// Konfigurasi Cluster
     pub config: Config,
@@ -32,68 +32,75 @@ pub struct RaftNode {
     pub state: Arc<Mutex<RaftState>>,
     /// Persistence Storage Handler
     pub storage: Arc<Box<dyn StorageEngine>>,
-    /// Timer manager (Election & Heartbeat)
-    pub timer: Mutex<Box<dyn RaftTimer>>, // Mutex karena akan diakses mutable di dalam loop
+    /// Timer manager
+    pub timer: Mutex<Box<dyn RaftTimer>>,
 
-    /// Kumpulan koneksi gRPC ke peer lain Map<NodeId, Client>
-    pub peers: HashMap<u64, RaftClient>,
+    /// Kumpulan koneksi gRPC ke peer lain
+    /// MENGGUNAKAN DASHMAP untuk Interior Mutability (Thread-safe concurrent map)
+    pub peers: DashMap<u64, RaftClient>,
 
-    // Channel untuk mengirim event ke diri sendiri (Main Loop)
+    // Channel internal
     pub event_tx: mpsc::Sender<InternalEvent>,
-    // Key: Log Index, Value: Sender untuk membalas ke REST Handler
     pub pending_responses: Mutex<HashMap<u64, oneshot::Sender<ClientResponse>>>,
 }
 
 impl RaftNode {
-    /**
-     * Inisialisasi Node baru
-     * @param config Konfigurasi awal (peers, dll)
-     * @param storage Storage Engine yang sudah di-init
-     */
     pub async fn new(
         config: Config, 
         storage: Box<dyn StorageEngine>,
         event_tx: mpsc::Sender<InternalEvent>,
     ) -> Result<Arc<Self>> {
         
-        // 1. Load Persistent State (Crash Recovery)
         let initial_term = storage.get_term()?;
         let initial_voted_for = storage.get_voted_for()?;
 
-        // 2. Setup Network Clients
-        let mut peers: HashMap<u64, RaftClient> = HashMap::new();
+        let peers = DashMap::new();
         let mut peer_ids: HashSet<u64> = HashSet::new();
         
-        // TODO: Kita berasumsi peer_id 2, 3, 4, dst. karena config.peers hanya list alamat.
-        // Implementasi sebenarnya butuh Config yang memetakan ID -> Alamat.
-        for (idx, addr) in config.peers.iter().enumerate() {
-            let peer_id = (idx + 2) as u64; // Mulai ID 2 (karena node_id kita 1)
-            
-            println!("Node {}: Mencoba connect ke Peer {} di {}", config.node_id, peer_id, addr);
-            match RaftClient::connect(addr.clone()).await {
+        // UPDATED: Parsing Peer Config secara Deterministik
+        // Format Config CLI: --peer "2=127.0.0.1:50052"
+        for peer_cfg in &config.peers {
+            // Parsing format "ID=ADDRESS"
+            let parts: Vec<&str> = peer_cfg.split('=').collect();
+            if parts.len() != 2 {
+                eprintln!("ERROR: Format peer salah: '{}'. Gunakan format 'ID=ADDRESS' (e.g., 2=127.0.0.1:50052)", peer_cfg);
+                continue; // Skip atau bisa panic jika ingin strict
+            }
+
+            let peer_id: u64 = parts[0].parse().unwrap_or(0);
+            let peer_addr = parts[1].to_string();
+
+            if peer_id == 0 || peer_id == config.node_id {
+                continue;
+            }
+
+            println!("Node {}: Mengonfigurasi Peer {} di {}", config.node_id, peer_id, peer_addr);
+            peer_ids.insert(peer_id);
+
+            // Coba connect (Best effort saat startup)
+            match RaftClient::connect(peer_addr.clone()).await {
                 Ok(client) => {
                     peers.insert(peer_id, client);
-                    peer_ids.insert(peer_id);
                 },
                 Err(e) => {
-                    println!("WARNING: Gagal connect ke peer {}({}): {}", peer_id, addr, e);
-                    // Lanjut, mungkin peer belum aktif.
+                    println!("WARNING: Gagal connect ke peer {}: {}. Akan dicoba nanti.", peer_id, e);
+                    // Tetap masukkan ke peer_ids agar logika consensus tahu dia ada
                 }
             }
         }
         
-        // 3. Setup State
         let mut state = RaftState::new(peer_ids);
         state.current_term = initial_term;
         state.voted_for = initial_voted_for;
         
-        // 4. Setup Timer
         let timer = TimerImpl::new(
             config.election_timeout_min, 
             config.election_timeout_max, 
             config.heartbeat_interval
         );
 
+        // Task 5.3 Preparation: Set interval behavior di run()
+        
         Ok(Arc::new(Self {
             id: config.node_id,
             http_addr: config.http_addr.clone(),
@@ -108,84 +115,41 @@ impl RaftNode {
         }))
     }
 
-    // Helper parsing ID dari string "node-2:50051" atau "http://node-2:50051"
-    fn guess_id_from_addr(addr: &str) -> u64 {
-        // Logika kasar: cari angka di dalam string.
-        // node-2 -> 2
-        let s = addr.replace("http://", "").replace("https://", "");
-        let host = s.split(':').next().unwrap_or("");
-        let parts: Vec<&str> = host.split('-').collect();
-        if parts.len() > 1 {
-            return parts.last().unwrap().parse().unwrap_or(0);
-        }
-        return 0;
-    }
+    // REMOVED: fn guess_id_from_addr(...)
 
-    /// Loop utama node (Tick timer, process events)
     pub async fn run(self: Arc<Self>, mut rx: mpsc::Receiver<InternalEvent>) -> Result<()> {
         println!("Node {} running logic loop...", self.id);
         
-        // Interval tick untuk timer check (sangat cepat, misal 10ms)
-        let mut tick_interval = tokio::time::interval(tokio::time::Duration::from_millis(10));
-
-        loop {
-            tokio::select! {
-                // 1. Timer Tick
-                _ = tick_interval.tick() => {
-                    self.handle_timer_tick().await?;
+        // 1. Spawn Background Ticker Task
+        // Task ini bertugas mengirim sinyal 'Tick' ke event loop utama.
+        // Dengan masuk antrean yang sama (mpsc), Tick tidak akan di-starve oleh network event.
+        let tx_ticker = self.event_tx.clone();
+        tokio::spawn(async move {
+            // Interval tick resolusi tinggi (misal 20ms) agar timer check cukup akurat
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(20));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            
+            loop {
+                interval.tick().await;
+                // Kirim tick ke main loop
+                if tx_ticker.send(InternalEvent::Tick).await.is_err() {
+                    // Main loop dropped receiver (shutdown), stop ticker
+                    break;
                 }
-
-                // 2. Incoming Internal Events (Vote Result, Append Result, Client Cmd)
-                Some(event) = rx.recv() => {
-                    self.handle_event(event).await?;
-                }
             }
+        });
+
+        // 2. Main Event Processing Loop
+        // Tidak ada lagi select! yang kompleks. Semua adalah Event.
+        while let Some(event) = rx.recv().await {
+            self.handle_event(event).await?;
         }
-    }
 
-    /// Timer Tick
-    async fn handle_timer_tick(self: &Arc<Self>) -> Result<()> {
-        let mut timer = self.timer.lock().await;
-        let mut state = self.state.lock().await;
-
-        if state.is_leader() {
-            if timer.heartbeat_expired() {
-                timer.reset_heartbeat_timer();
-                drop(state);
-                drop(timer);
-                let node = self.clone(); 
-                
-                tokio::spawn(async move {
-                    use crate::consensus::replication::ReplicationHandler;
-                    if let Err(e) = node.send_append_entries().await {
-                        eprintln!("Error sending heartbeat: {}", e);
-                    }
-                });
-            }
-        } else {
-            if timer.election_expired() {
-                println!("Node {} Election Timeout! Starting election...", self.id);
-                timer.reset_election_timer();
-                drop(state);
-                drop(timer);
-
-                use crate::consensus::election::ElectionHandler;
-                
-                // Clone Arc untuk dibawa ke task baru
-                let node_clone = self.clone(); 
-                
-                tokio::spawn(async move {
-                    if let Err(e) = node_clone.start_election().await {
-                        println!("Error starting election: {}", e);
-                    }
-                });
-            }
-        }
         Ok(())
     }
 
     /// Handler event sentral (Implementation details di langkah selanjutnya)
-    async fn handle_event(&self, event: InternalEvent) -> Result<()> {
+    async fn handle_event(self: &Arc<Self>, event: InternalEvent) -> Result<()> {
         match event {
             InternalEvent::VoteResult { peer_id, response } => {
                 use crate::consensus::election::ElectionHandler;
@@ -193,10 +157,9 @@ impl RaftNode {
                 self.on_vote_response(peer_id, response).await?;
             }
             
-            InternalEvent::AppendEntriesResult { peer_id, response } => {
+            InternalEvent::AppendEntriesResult { peer_id, response, msg_match_index } => {
                 use crate::consensus::replication::ReplicationHandler;
-                // Memanggil handler di replication.rs
-                self.on_append_entries_response(peer_id, response).await?;
+                self.on_append_entries_response(peer_id, response, msg_match_index).await?;
             }
             
             InternalEvent::ClientCommand { cmd, tx } => {
@@ -204,6 +167,10 @@ impl RaftNode {
                 self.propose(cmd, tx).await?;
             }
             
+            InternalEvent::Tick => {
+                self.handle_timer_tick().await?;
+            }
+
             InternalEvent::Shutdown => {
                 println!("Node shutting down...");
             }
@@ -312,6 +279,112 @@ impl RaftNode {
                 }
             }
             None => Ok(0),
+        }
+    }
+
+    // Logic Timer Check (Dipanggil saat terima event Tick)
+    pub async fn handle_timer_tick(self: &Arc<Self>) -> Result<()> {
+        let mut timer = self.timer.lock().await;
+        let mut state = self.state.lock().await;
+
+        if state.is_leader() {
+            if timer.heartbeat_expired() {
+                timer.reset_heartbeat_timer();
+                // Lepas lock sebelum async call
+                drop(state);
+                drop(timer);
+                
+                let node = self.clone(); 
+                tokio::spawn(async move {
+                    use crate::consensus::replication::ReplicationHandler;
+                    if let Err(_) = node.send_append_entries().await {}
+                });
+            }
+        } else {
+            if timer.election_expired() {
+                // println!("Node {} Election Timeout! Starting election...", self.id);
+                timer.reset_election_timer();
+                drop(state);
+                drop(timer);
+                
+                use crate::consensus::election::ElectionHandler;
+                let node_clone = self.clone(); 
+                tokio::spawn(async move {
+                    if let Err(_) = node_clone.start_election().await {}
+                });
+            }
+        }
+        Ok(())
+    }
+
+
+pub async fn linearizable_read(self: &Arc<Self>, key: &str) -> Result<ClientResponse> {
+        // Loop retry check quorum
+        // Timeout total misal 2 detik
+        let start_time = Instant::now();
+        let timeout = Duration::from_secs(2);
+
+        loop {
+            if start_time.elapsed() > timeout {
+                return Ok(ClientResponse {
+                    success: false, data: None, error: Some("Read Timeout: Quorum not reachable".to_string()), leader_redirect: None,
+                });
+            }
+
+            let state = self.state.lock().await;
+            
+            // 1. Cek Leadership
+            if state.role != RaftRole::Leader {
+                let leader_addr = if let Some(lid) = state.leader_id { Some(format!("node-{}", lid)) } else { None };
+                return Ok(ClientResponse {
+                    success: false, data: None, error: Some("Not Leader".to_string()), leader_redirect: leader_addr,
+                });
+            }
+
+            // 2. Cek Lease (Quorum Freshness)
+            // Syarat: (Majority of peers replied within election_timeout)
+            // Cluster size = peers.len() + 1 (diri sendiri)
+            let cluster_size = state.peers.len() + 1;
+            let quorum = (cluster_size / 2) + 1;
+            
+            // Diri sendiri selalu aktif
+            let mut active_nodes = 1; 
+            
+            // Threshold lease (misal setengah dari election timeout minimum)
+            // Ini asumsi clock drift antar node wajar.
+            let lease_duration = Duration::from_millis(self.config.election_timeout_min / 2);
+            
+            for ack_time in state.last_ack.values() {
+                if ack_time.elapsed() < lease_duration {
+                    active_nodes += 1;
+                }
+            }
+
+            drop(state); // Lepas lock
+
+            if active_nodes >= quorum {
+                // 3. Quorum Active! Safe to read local state machine.
+                let val = self.storage.get_kv(key)?;
+                return Ok(ClientResponse {
+                    success: true,
+                    data: val,
+                    error: None,
+                    leader_redirect: None,
+                });
+            } else {
+                // 4. Quorum Stale? Trigger Heartbeat
+                // Trigger heartbeat untuk memperbarui ack
+                use crate::consensus::replication::ReplicationHandler;
+                // Kita panggil send_append_entries (async)
+                // Karena kita pakai &Arc<Self>, kita bisa clone
+                let node = self.clone();
+                tokio::spawn(async move {
+                    let _ = node.send_append_entries().await;
+                });
+
+                // Wait sebentar sebelum cek lagi
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
     }
 }

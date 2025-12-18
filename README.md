@@ -23,3 +23,18 @@
 | Transaction (bonus) | blm selesai  |
 | Log Compaciton (bonus)| blm selesai  |
 
+
+# How to Run
+```bash
+docker network create cluster-net
+docker build -t raft-simulator:latest .
+cd src
+cargo run -p client -- --servers http://localhost:3001,http://localhost:3002,http://localhost:3003,http://localhost:3004 --verbose
+cargo run -p manager
+
+```
+
+# Hapus node
+```bash
+docker rm -f raft-node-1 raft-node-2 raft-node-3 raft-node-4
+```

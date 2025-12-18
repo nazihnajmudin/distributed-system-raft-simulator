@@ -1,6 +1,6 @@
 # Stage 1: Builder
 # Kita gunakan rust:latest (yang ternyata menggunakan glibc 2.39)
-FROM rust:latest as builder
+FROM rust:latest AS builder
 
 WORKDIR /usr/src/app
 

@@ -1,295 +1,251 @@
 use bollard::Docker;
-use bollard::container::{StartContainerOptions, StopContainerOptions, ListContainersOptions};
-use bollard::models::ContainerSummary;
+use bollard::container::{
+    CreateContainerOptions, Config as ContainerConfig, 
+    StartContainerOptions, StopContainerOptions, RemoveContainerOptions, ListContainersOptions
+};
+// [FIX] Import Exec Options
+use bollard::exec::{CreateExecOptions, StartExecOptions}; 
+// [FIX] Gunakan HostConfig dari models agar public
+use bollard::models::{ContainerSummary, HostConfig, PortBinding}; 
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
-use std::path::Path;
+use std::default::Default;
+use std::env;
 
 /**
  * Wrapper untuk interaksi dengan Docker API
- * Mengelola lifecycle containers untuk Raft nodes dan membership change
+ * Bertindak sebagai Orchestrator untuk Raft Nodes
  */
 #[derive(Clone)]
 pub struct DockerOps {
-    /// Docker client untuk API calls
+    /// Docker client
     client: Docker,
-    /// Path ke docker-compose file
-    compose_file: String,
-    /// Prefix nama container untuk identifikasi nodes
+    /// Prefix nama container (default: "raft-node")
     node_prefix: String,
+    /// Nama network docker (default: "raft-simulator_cluster-net" atau sesuai setup)
+    network_name: String,
+    /// Nama image docker yang digunakan untuk node
+    image_name: String,
 }
 
-/// Informasi status container node untuk monitoring
+/// Status Node untuk Monitoring UI
 #[derive(Debug, Clone)]
 pub struct NodeStatus {
-    /// ID container dari Docker
     pub container_id: String,
-    /// Nama container (e.g., "raft-node-1")
     pub name: String,
-    /// Status container (running, stopped, etc.)
-    pub status: String,
-    /// Port yang di-expose untuk komunikasi
-    pub ports: Vec<String>,
-    /// Timestamp saat container dibuat
-    pub created: i64,
+    pub status: String, // "running", "exited", etc
+    pub ip_address: Option<String>,
 }
 
 impl DockerOps {
-    /// Membuat instance baru DockerOps dengan konfigurasi
-    /// param composeFile: Path ke docker-compose.yml untuk cluster setup
-    /// param nodePrefix: Prefix nama container nodes (e.g., "raft-node")
-    /// return: Result berisi instance DockerOps atau error
-    pub async fn new(compose_file: &str, node_prefix: &str) -> Result<Self> {
-        // TODO: Connect to local docker socket
+    pub async fn new(node_prefix: &str, network_name: &str) -> Result<Self> {
+        // Connect ke Docker Daemon (Socket lokal)
         let client = Docker::connect_with_local_defaults()?;
         
-        // TODO: Validasi docker-compose file exists
-        if !Path::new(compose_file).exists() {
-            return Err(anyhow!("Docker compose file tidak ditemukan: {}", compose_file));
-        }
-        
-        // TODO: Test connection dengan docker daemon
+        // Verifikasi koneksi
         client.ping().await?;
-        
+
         Ok(Self {
             client,
-            compose_file: compose_file.to_string(),
             node_prefix: node_prefix.to_string(),
+            network_name: network_name.to_string(),
+            image_name: "raft-simulator:latest".to_string(), // Asumsi image sudah dibuild
         })
     }
 
-    /**
-     * Menyalakan container node tertentu (untuk membership change: add node)
-     * @param nodeId Nama service/container (e.g., "node-5")
-     * return: Result success atau error
-     */
-    pub async fn start_node(&self, node_id: &str) -> Result<()> {
-        let container_name = self.build_container_name(node_id);
+    /// Mendapatkan list node yang sedang aktif/exist
+    pub async fn list_nodes(&self) -> Result<Vec<NodeStatus>> {
+        let options = ListContainersOptions::<String> {
+            all: true,
+            ..Default::default()
+        };
+
+        let containers = self.client.list_containers(Some(options)).await?;
+        let mut nodes = Vec::new();
+
+        for container in containers {
+            // Filter hanya container yang namanya diawali node_prefix
+            let name = container.names.as_ref()
+                .and_then(|n| n.first())
+                .map(|n| n.trim_start_matches('/'))
+                .unwrap_or("");
+
+            if name.starts_with(&self.node_prefix) {
+                // Ambil IP Address dari Network Settings jika ada
+                let ip = if let Some(nets) = container.network_settings.as_ref().and_then(|n| n.networks.as_ref()) {
+                    nets.get(&self.network_name).and_then(|endpoint| endpoint.ip_address.clone())
+                } else {
+                    None
+                };
+
+                nodes.push(NodeStatus {
+                    container_id: container.id.unwrap_or_default(),
+                    name: name.to_string(),
+                    status: container.state.unwrap_or("unknown".to_string()),
+                    ip_address: ip,
+                });
+            }
+        }
         
-        // TODO: Cari container berdasarkan nama
-        let container_id = self.find_container_id(&container_name).await?
-            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", container_name))?;
-            
-        // TODO: Start container menggunakan Docker API
-        let options: Option<StartContainerOptions<String>> = None;
+        // Sort by Node ID (parsed from name)
+        nodes.sort_by_key(|n| {
+            n.name.replace(&format!("{}-", self.node_prefix), "").parse::<u64>().unwrap_or(0)
+        });
+
+        Ok(nodes)
+    }
+
+    /// Spawn Node Baru (Create + Start)
+    /// @param node_id: ID Node (u64)
+    /// @param peers: Daftar ID peer yang sudah ada untuk bootstrapping
+    pub async fn spawn_node(&self, node_id: u64, peers: Vec<u64>) -> Result<()> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
         
-        match self.client.start_container(&container_id, options).await {
-            Ok(_) => {
-                println!("Node {} berhasil dinyalakan", node_id);
+        // 1. Susun CLI Arguments (Sesuai Task 1.1)
+        // CMD: ["server", "--node-id", "X", "--peer", "Y=addr", ...]
+        let mut cmd = vec![
+            "server".to_string(),
+            "--node-id".to_string(), node_id.to_string(),
+            "--grpc-addr".to_string(), "0.0.0.0:50051".to_string(),
+            "--http-addr".to_string(), "0.0.0.0:3000".to_string(),
+            "--data-dir".to_string(), "/app/data".to_string(),
+            "--manager-addr".to_string(), "http://manager:8080".to_string(), // Asumsi container manager bernama 'manager'
+        ];
+
+        // Tambahkan peers args
+        // Format Task 3.1: ID=ADDRESS
+        // Address internal docker: raft-node-{id}:50051
+        for peer_id in peers {
+            let peer_addr = format!("{}-{}:50051", self.node_prefix, peer_id);
+            let peer_arg = format!("{}={}", peer_id, peer_addr);
+            cmd.push("--peer".to_string());
+            cmd.push(peer_arg);
+        }
+
+        // 2. Konfigurasi Container
+        // [FIX] Gunakan Absolute Path untuk Bind Mount
+        let current_dir = env::current_dir()?;
+        let data_dir = current_dir.join("data").join(&container_name);
+        let bind_mount = format!("{}:/app/data", data_dir.to_string_lossy());
+
+
+        // [BARU] Tentukan Port Host yang unik
+        // Node 1 -> localhost:3001
+        // Node 2 -> localhost:3002
+        let host_port = (3000 + node_id).to_string();
+
+        // [BARU] Konfigurasi Port Binding
+        let mut port_bindings = HashMap::new();
+        port_bindings.insert(
+            "3000/tcp".to_string(), // Port di dalam container
+            Some(vec![PortBinding {
+                host_ip: Some("0.0.0.0".to_string()),
+                host_port: Some(host_port.clone()), // Port di host laptop
+            }]),
+        );
+
+        let config = ContainerConfig {
+            image: Some(self.image_name.clone()),
+            cmd: Some(cmd),
+            hostname: Some(container_name.clone()),
+            host_config: Some(HostConfig {
+                binds: Some(vec![bind_mount]), // Gunakan path absolute
+                network_mode: Some(self.network_name.clone()),
+                cap_add: Some(vec!["NET_ADMIN".to_string()]), 
+                // [FIX] Masukkan port binding ke sini
+                port_bindings: Some(port_bindings),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        // 3. Create Container
+        println!("[Docker] Creating container {}...", container_name);
+        // Hapus dulu jika sudah ada (cleanup old state)
+        let _ = self.remove_node(node_id).await; 
+
+        let options = CreateContainerOptions {
+            name: container_name.clone(),
+            ..Default::default()
+        };
+
+        self.client.create_container(Some(options), config).await?;
+
+        // 4. Start Container
+        println!("[Docker] Starting container {}...", container_name);
+        self.client.start_container(&container_name, None::<StartContainerOptions<String>>).await?;
+
+        Ok(())
+    }
+
+    /// Stop Node
+    pub async fn stop_node(&self, node_id: u64) -> Result<()> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Docker] Stopping container {}...", container_name);
+        
+        let options = StopContainerOptions { t: 5 }; // Timeout 5 detik
+        self.client.stop_container(&container_name, Some(options)).await?;
+        Ok(())
+    }
+
+    /// Start Node (Existing Stopped Node)
+    pub async fn start_node(&self, node_id: u64) -> Result<()> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Docker] Starting existing container {}...", container_name);
+        self.client.start_container(&container_name, None::<StartContainerOptions<String>>).await?;
+        Ok(())
+    }
+
+    /// Remove Node (Delete Container)
+    pub async fn remove_node(&self, node_id: u64) -> Result<()> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        let options = RemoveContainerOptions {
+            force: true, // Force stop & remove
+            ..Default::default()
+        };
+        
+        match self.client.remove_container(&container_name, Some(options)).await {
+            Ok(_) => Ok(()),
+            Err(bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }) => {
+                // Container not found is OK
                 Ok(())
-            }
-            Err(e) => {
-                Err(anyhow!("Gagal menyalakan node {}: {}", node_id, e))
-            }
+            },
+            Err(e) => Err(anyhow!(e)),
         }
     }
 
-    /**
-     * Mematikan container (Simulasi Crash atau membership change: remove node)
-     * @param nodeId Nama service/container
-     * return: Result success atau error
-     */
-    pub async fn stop_node(&self, node_id: &str) -> Result<()> {
-        let container_name = self.build_container_name(node_id);
-        
-        // TODO: Cari container berdasarkan nama
-        let container_id = self.find_container_id(&container_name).await?
-            .ok_or_else(|| anyhow!("Container tidak ditemukan: {}", container_name))?;
-            
-        // TODO: Stop container dengan grace period
-        let options = Some(StopContainerOptions { t: 10 }); // 10 detik grace period
-        
-        match self.client.stop_container(&container_id, options).await {
-            Ok(_) => {
-                println!("Node {} berhasil dimatikan", node_id);
-                Ok(())
-            }
-            Err(e) => {
-                Err(anyhow!("Gagal mematikan node {}: {}", node_id, e))
-            }
-        }
-    }
-    
-    /// Restart container node (untuk recovery atau troubleshooting)
-    /// param nodeId: Nama service/container
-    /// return: Result success atau error
-    pub async fn restart_node(&self, node_id: &str) -> Result<()> {
-        println!("Merestart node {}", node_id);
-        
-        // TODO: Stop terlebih dahulu
-        if let Err(e) = self.stop_node(node_id).await {
-            // Jika gagal stop, mungkin container sudah mati
-            println!("Gagal stop node {} (mungkin sudah mati): {}", node_id, e);
-        }
-        
-        // TODO: Tunggu sebentar untuk cleanup
-        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-        
-        // TODO: Start kembali
-        self.start_node(node_id).await
-    }
-    
-    /// Mendapatkan daftar semua node dan status mereka untuk monitoring
-    /// return: Vector berisi informasi status semua nodes
-    pub async fn list_nodes(&self) -> Result<Vec<NodeStatus>> {
-        let mut filters = HashMap::new();
-        // TODO: Filter hanya container dengan nama yang mengandung nodePrefix
-        filters.insert("name".to_string(), vec![self.node_prefix.clone()]);
-        
-        let options = Some(ListContainersOptions::<String> {
-            all: true, // Termasuk container yang stopped
-            filters,
+    // [BARU] Helper untuk menjalankan command di dalam container (Docker Exec)
+    async fn exec_cmd(&self, container_name: &str, cmd: Vec<&str>) -> Result<()> {
+        let config = CreateExecOptions {
+            cmd: Some(cmd),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
             ..Default::default()
-        });
-        
-        let containers = self.client.list_containers(options).await?;
-        
-        let mut nodes = Vec::new();
-        
-        // TODO: Parse container information menjadi NodeStatus
-        for container in containers {
-            if let Some(names) = &container.names {
-                for name in names {
-                    // Skip jika nama tidak mengandung prefix yang benar
-                    if !name.contains(&self.node_prefix) {
-                        continue;
-                    }
-                    
-                    let ports = self.extract_ports(&container);
-                    let status = container.status.clone().unwrap_or("unknown".to_string());
-                    
-                    nodes.push(NodeStatus {
-                        container_id: container.id.clone().unwrap_or_default(),
-                        name: name.trim_start_matches('/').to_string(), // Remove leading slash
-                        status,
-                        ports,
-                        created: container.created.unwrap_or(0),
-                    });
-                    
-                    break; // Hanya ambil nama pertama
-                }
-            }
-        }
-        
-        // TODO: Sort berdasarkan nama untuk konsistensi UI
-        nodes.sort_by(|a, b| a.name.cmp(&b.name));
-        
-        Ok(nodes)
-    }
-    
-    /// Menjalankan semua nodes dalam cluster (startup cluster)
-    /// return: Result success atau error
-    pub async fn start_all_nodes(&self) -> Result<()> {
-        println!("Menjalankan semua nodes...");
-        
-        let nodes = self.list_nodes().await?;
-        let mut errors = Vec::new();
-        
-        // TODO: Start semua container yang tidak running
-        for node in nodes {
-            if node.status.contains("Exited") || !node.status.contains("Up") {
-                let node_id = self.extract_node_id(&node.name);
-                if let Err(e) = self.start_node(&node_id).await {
-                    errors.push(format!("Node {}: {}", node_id, e));
-                }
-            }
-        }
-        
-        if !errors.is_empty() {
-            return Err(anyhow!("Beberapa node gagal dijalankan: {}", errors.join(", ")));
-        }
-        
-        println!("Semua nodes berhasil dijalankan");
+        };
+
+        let exec = self.client.create_exec(container_name, config).await?;
+        self.client.start_exec(&exec.id, None::<StartExecOptions>).await?;
         Ok(())
     }
-    
-    /// Menghentikan semua nodes dalam cluster (shutdown cluster)
-    /// return: Result success atau error
-    pub async fn stop_all_nodes(&self) -> Result<()> {
-        println!("Menghentikan semua nodes...");
+
+    // [BARU] Inject Network Latency (Chaos)
+    pub async fn inject_latency(&self, node_id: u64, ms: u64) -> Result<()> {
+        let container = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Chaos] Injecting {}ms latency to {}", ms, container);
         
-        let nodes = self.list_nodes().await?;
-        let mut errors = Vec::new();
+        // 1. Reset dulu (ignore error jika belum ada rule)
+        let _ = self.exec_cmd(&container, vec!["tc", "qdisc", "del", "dev", "eth0", "root"]).await;
         
-        // TODO: Stop semua container yang sedang running
-        for node in nodes {
-            if node.status.contains("Up") {
-                let node_id = self.extract_node_id(&node.name);
-                if let Err(e) = self.stop_node(&node_id).await {
-                    errors.push(format!("Node {}: {}", node_id, e));
-                }
-            }
-        }
-        
-        if !errors.is_empty() {
-            return Err(anyhow!("Beberapa node gagal dihentikan: {}", errors.join(", ")));
-        }
-        
-        println!("Semua nodes berhasil dihentikan");
-        Ok(())
+        // 2. Add Latency Rule
+        // Command: tc qdisc add dev eth0 root netem delay {ms}ms
+        let ms_str = format!("{}ms", ms);
+        self.exec_cmd(&container, vec!["tc", "qdisc", "add", "dev", "eth0", "root", "netem", "delay", &ms_str]).await
     }
-    
-    /// Membuat nama container lengkap dari node ID
-    /// param nodeId: ID node (e.g., "1", "node-1")
-    /// return: Nama container lengkap
-    fn build_container_name(&self, node_id: &str) -> String {
-        if node_id.starts_with(&self.node_prefix) {
-            node_id.to_string()
-        } else {
-            format!("{}-{}", self.node_prefix, node_id)
-        }
-    }
-    
-    /// Mencari container ID berdasarkan nama container
-    /// param name: Nama container
-    /// return: Option berisi container ID
-    async fn find_container_id(&self, name: &str) -> Result<Option<String>> {
-        let options = Some(ListContainersOptions::<String> {
-            all: true,
-            ..Default::default()
-        });
-        
-        let containers = self.client.list_containers(options).await?;
-        
-        // TODO: Cari container dengan nama yang cocok
-        for container in containers {
-            if let Some(names) = container.names {
-                for container_name in names {
-                    if container_name.trim_start_matches('/') == name {
-                        return Ok(container.id);
-                    }
-                }
-            }
-        }
-        
-        Ok(None)
-    }
-    
-    /// Extract ports dari container summary untuk monitoring
-    /// param container: ContainerSummary dari Docker API
-    /// return: Vector string berisi port mappings
-    fn extract_ports(&self, container: &ContainerSummary) -> Vec<String> {
-        let mut ports = Vec::new();
-        
-        if let Some(container_ports) = &container.ports {
-            for port in container_ports {
-                if let Some(public_port) = port.public_port {
-                    ports.push(format!("{}:{}", public_port, port.private_port));
-                } else {
-                    ports.push(port.private_port.to_string());
-                }
-            }
-        }
-        
-        ports
-    }
-    
-    /// Extract node ID dari nama container lengkap
-    /// param containerName: Nama container lengkap
-    /// return: Node ID untuk operasi
-    fn extract_node_id(&self, container_name: &str) -> String {
-        container_name
-            .trim_start_matches(&format!("{}-", self.node_prefix))
-            .to_string()
+
+    // [BARU] Reset Network Chaos
+    pub async fn reset_chaos(&self, node_id: u64) -> Result<()> {
+        let container = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Chaos] Resetting network rules for {}", container);
+        self.exec_cmd(&container, vec!["tc", "qdisc", "del", "dev", "eth0", "root"]).await
     }
 }

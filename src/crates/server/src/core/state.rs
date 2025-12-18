@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 /**
  * Enum Role Node dalam Raft
@@ -15,7 +16,7 @@ pub enum RaftRole {
  * Menyimpan semua state Raft (Persistent & Volatile)
  * Struct ini membungkus data agar Node lebih bersih.
  */
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RaftState {
     /**
      * Persistent State
@@ -55,6 +56,12 @@ pub struct RaftState {
     /// Index log entry tertinggi yang diketahui telah direplikasi di server tersebut
     /// Map<NodeId, MatchIndex>
     pub match_index: HashMap<u64, u64>,
+
+    // [BARU] Melacak waktu terakhir kita menerima respon dari Peer
+    // Digunakan untuk Linearizable Read (Lease Check)
+    // Field ini tidak perlu disimpan ke disk (Skip Serialization)
+    #[serde(skip)]
+    pub last_ack: HashMap<u64, Instant>,
 }
 
 impl RaftState {
@@ -81,6 +88,7 @@ impl RaftState {
             votes_received: HashSet::new(),
             next_index,
             match_index,
+            last_ack: HashMap::new(),
         }
     }
 

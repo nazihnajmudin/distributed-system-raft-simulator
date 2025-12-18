@@ -7,26 +7,32 @@ mod network;
 mod utils;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use clap::Parser; // Import Parser
 use anyhow::Result;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
 
-use crate::config::Config;
+use crate::config::{Config, Args}; // Import Args
 use crate::core::node::RaftNode;
 use crate::storage::sled_store::DiskStorage;
 use crate::network::grpc::service::RaftServiceManager;
 use crate::network::grpc::raft_proto::raft_service_server::RaftServiceServer;
 use crate::network::monitor::MonitorClient;
 use crate::core::events::InternalEvent;
-use crate::utils::chaos::{NetworkChaos, ChaosConfig};
+// use crate::utils::chaos::{NetworkChaos, ChaosConfig}; // Chaos akan dipindah ke Manager (Task 4.1), di-disable sementara di sini
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Setup Logging & Config
+    // 1. Setup Logging & Config via CLI Args
     tracing_subscriber::fmt::init();
-    let config = Config::load();
+    
+    // Parse argumen CLI
+    let args = Args::parse();
+    let config = Config::from_args(args);
+    
     println!("Starting Raft Node {} at {}", config.node_id, config.node_addr);
+    println!("Peers: {:?}", config.peers);
+    println!("Data Dir: {}", config.data_dir);
 
     // 2. Init Storage (Sled)
     let storage = Box::new(DiskStorage::new(&config.data_dir)?);
@@ -41,14 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Kita butuh clone event_tx untuk diberikan ke Node
     let node = RaftNode::new(config.clone(), storage.clone(), event_tx.clone()).await?;
 
-    // 5. Apply Network Chaos (Jika ada environment variable CHAOS=true)
-    if std::env::var("ENABLE_CHAOS").unwrap_or_default() == "true" {
-        println!("Applying Network Chaos...");
-        let chaos_conf = ChaosConfig::default(); // Gunakan default atau load custom
-        if let Err(e) = NetworkChaos::apply_chaos(chaos_conf) {
-            eprintln!("Failed to apply chaos: {}", e);
-        }
-    }
+    // 5. Apply Network Chaos (DIHAPUS/DISABLE sementara sesuai rencana Task 4.1)
+    // Chaos logic akan dipindahkan terpusat ke Manager via Docker Exec.
+    // Node harus boot clean.
 
     // 6. Spawn Monitor Client Task (Background)
     let monitor_client = MonitorClient::new(config.manager_addr.clone(), monitor_rx);

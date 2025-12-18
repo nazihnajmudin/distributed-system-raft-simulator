@@ -40,11 +40,12 @@ impl NodesWidget {
                         Self::seconds_ago(s.last_seen)))
                     .unwrap_or_default();
                 
+                let ip_display = node.ip_address.clone().unwrap_or_else(|| "N/A".to_string());
                 let content = format!(
                     "{} | {} | Ports: {}{}",
                     node.name,
                     node.status,
-                    node.ports.join(","),
+                    ip_display,
                     monitoring_info
                 );
                 

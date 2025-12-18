@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 use crate::core::node::RaftNode;
+use crate::network::grpc::client::RaftClient;
 
 /**
  * Trait untuk menangani logika Membership
@@ -22,57 +23,54 @@ pub trait MembershipHandler {
 
 impl MembershipHandler for RaftNode {
     async fn handle_join_request(&self, node_id: u64, address: String) -> Result<bool> {
-        // Kita tidak bisa lock state terlalu lama jika melakukan koneksi network
-        // Jadi kita cek role dulu.
         let is_leader = {
             let state = self.state.lock().await;
             state.is_leader()
         };
 
         if !is_leader {
-            // Jika bukan leader, request ditolak (caller harus redirect)
             return Ok(false);
         }
 
         println!("Leader menerima Join Request dari Node {} ({})", node_id, address);
         
-        // Di Raft yang benar (Safety), perubahan config adalah Log Entry (ConfigChange).
-        // Tapi untuk simulasi tahap 1, kita lakukan "Unsafe Config Change" (langsung update memory).
-        
-        // Kita butuh mutable access ke node untuk update peers map.
-        // Karena `&self` immutable, kita perlu interior mutability pada `peers`.
-        // TAPI, `peers` di struct RaftNode saat ini tidak dibungkus Mutex/RwLock.
-        // SOLUSI: Untuk sementara kita hanya update `state.peers` (agar replication jalan)
-        // dan buat `peers` koneksi baru.
-        
-        // TODO IMPORTANT: Refactor RaftNode.peers agar dibungkus DashMap atau Mutex<HashMap>
-        // Agar bisa diupdate runtime.
-        
-        // Mock Implementation (Assuming we can insert to state):
-        let mut state = self.state.lock().await;
-        
-        if !state.peers.contains(&node_id) {
-            state.peers.insert(node_id);
-            // Init replication index untuk node baru
-            let last_idx = self.storage.last_log_index()?;
-            state.next_index.insert(node_id, last_idx + 1);
-            state.match_index.insert(node_id, 0);
+        // 1. Update Logical State (Memory)
+        {
+            let mut state = self.state.lock().await;
+            if !state.peers.contains(&node_id) {
+                state.peers.insert(node_id);
+                // Init replication index untuk node baru
+                let last_idx = self.storage.last_log_index()?;
+                state.next_index.insert(node_id, last_idx + 1);
+                state.match_index.insert(node_id, 0);
+            }
+        }
+
+        // 2. Update Connection Map (DashMap) - Dynamic Membership
+        if !self.peers.contains_key(&node_id) {
+            println!("Menambahkan koneksi gRPC baru ke Node {}...", node_id);
             
-            println!("Node {} ditambahkan ke cluster state.", node_id);
-            
-            // TODO: Buka koneksi gRPC client ke node baru dan simpan ke self.peers
-            // Karena keterbatasan struct RaftNode sekarang (peers is immutable map),
-            // kita tidak bisa update koneksi keluar secara dinamis tanpa restart/refactor.
-            // Namun, State Raft sudah tahu dia ada, jadi saat `send_append_entries` loop,
-            // dia akan coba ambil koneksi. Jika tidak ada di map peers, dia skip.
+            // Connect async, jika gagal kita return false agar node baru retry nanti
+            match RaftClient::connect(address.clone()).await {
+                Ok(client) => {
+                    self.peers.insert(node_id, client);
+                    println!("Node {} berhasil ditambahkan ke cluster peers.", node_id);
+                },
+                Err(e) => {
+                    println!("Gagal connect ke Node baru {}: {}", address, e);
+                    // Kita bisa return true karena logic state sudah update, 
+                    // connection akan dicoba lagi nanti saat heartbeat loop di RaftNode::new() (jika restart)
+                    // TAPI untuk runtime sekarang, replication ke node ini akan gagal sampai koneksi berhasil.
+                    // DashMap memudahkan kita untuk insert kapan saja.
+                    return Ok(false); 
+                }
+            }
         }
 
         Ok(true)
     }
 
-    async fn add_node_to_cluster(&self, node_id: u64, address: String) -> Result<()> {
-        // Implementasi dipindah ke handle_join_request karena keterbatasan &mut self
-        // dalam arsitektur async trait yang di-share via Arc.
+    async fn add_node_to_cluster(&self, _node_id: u64, _address: String) -> Result<()> {
         Ok(())
     }
 }

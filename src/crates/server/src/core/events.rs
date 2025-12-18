@@ -19,6 +19,8 @@ pub enum InternalEvent {
     AppendEntriesResult {
         peer_id: u64,
         response: AppendEntriesResponse,
+        /// Index log terakhir yang dikirim dalam request ini
+        msg_match_index: u64,
     },
     
     /**
@@ -29,6 +31,8 @@ pub enum InternalEvent {
         cmd: ClientCmd,
         tx: oneshot::Sender<ClientResponse>,
     },
+
+    Tick,
 
     /**
      * Trigger shutdown graceful

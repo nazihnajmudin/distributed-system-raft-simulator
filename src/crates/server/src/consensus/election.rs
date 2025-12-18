@@ -39,29 +39,23 @@ pub trait ElectionHandler {
 
 #[async_trait]
 impl ElectionHandler for RaftNode {
-
     async fn start_election(&self) -> Result<()> {
         let mut state = self.state.lock().await;
 
-        // 1. Ubah Role & Increment Term
         state.role = RaftRole::Candidate;
         state.current_term += 1;
         state.voted_for = Some(self.id);
-        
-        // 2. Reset Vote Counter & Vote diri sendiri
         state.votes_received.clear();
         state.votes_received.insert(self.id);
 
-        // 3. Persist State
-        self.storage.set_term(state.current_term)?;
-        self.storage.set_voted_for(Some(self.id))?;
+        // UPDATED: Atomic Persistence
+        self.storage.save_hard_state(state.current_term, state.voted_for)?;
+        
         println!("Node {} memulai election di Term {}", self.id, state.current_term);
 
-        // 4. Reset Election Timer
         let mut timer = self.timer.lock().await;
         timer.reset_election_timer();
 
-        // Data Snapshot untuk RPC (hindari deadlock dengan drop lock state)
         let term = state.current_term;
         let candidate_id = self.id;
         drop(state);
@@ -70,163 +64,102 @@ impl ElectionHandler for RaftNode {
         let last_log_index = self.storage.last_log_index()?;
         let last_log_term = self.get_log_term(last_log_index)?; 
 
-        // 5. Broadcast Vote Request
-        for (peer_id, client) in &self.peers {
-            // Clone data yang dibutuhkan closure async
-            let mut client = client.clone();
-            let peer_id = *peer_id;
-            let tx = self.event_tx.clone(); // Clone Sender Channel
-            
+        for entry in &self.peers {
+            let peer_id = *entry.key();
+            let mut client = entry.value().clone();
+            let tx = self.event_tx.clone();
             let request = VoteRequest {
                 term,
                 candidate_id,
                 last_log_index,
                 last_log_term,
+                sender_id: self.id,
             };
-            
-            // Spawn task agar non-blocking
             tokio::spawn(async move {
                 match client.send_vote_request(request).await {
                     Ok(resp) => {
-                        // Kirim hasil kembali ke Main Loop via Channel
-                        let event = InternalEvent::VoteResult { 
-                            peer_id, 
-                            response: resp 
-                        };
-                        
-                        if let Err(e) = tx.send(event).await {
-                            println!("Error sending VoteResult event: {}", e);
-                        }
-                    },
-                    Err(e) => println!("Gagal request vote ke {}: {}", peer_id, e),
+                        let event = InternalEvent::VoteResult { peer_id, response: resp };
+                        let _ = tx.send(event).await;
+                    }, Err(_) => {}
                 }
             });
         }
-
         Ok(())
     }
 
     async fn handle_request_vote(&self, request:VoteRequest) -> Result<VoteResponse> {
         let mut state = self.state.lock().await;
-
-        // Rule 1: Jika request term < current term -> tolak vote
+        
         if request.term < state.current_term {
-            return Ok(VoteResponse { 
-                term: state.current_term, 
-                vote_granted: false, 
-            });
+            return Ok(VoteResponse { term: state.current_term, vote_granted: false });
         }
 
-        // Rule 2: Jika request term > current term -> update term & jadi follower
         if request.term > state.current_term {
-            println!("Node {} update term ke {} karena request vote dari {}", self.id, request.term, request.candidate_id);
             state.current_term = request.term;
             state.role = RaftRole::Follower;
             state.voted_for = None;
             state.votes_received.clear();
             state.leader_id = None;
-
-            // Persist
-            self.storage.set_term(state.current_term)?;
-            self.storage.set_voted_for(None)?;
+            // UPDATED: Atomic Persistence
+            self.storage.save_hard_state(state.current_term, None)?;
         }
 
-        // Rule 3: Cek apakah sudah vote orang lain di term ini
         let can_vote = state.voted_for.is_none() || state.voted_for.as_ref() == Some(&request.candidate_id);
         if !can_vote {
-            return Ok(VoteResponse { 
-                term: state.current_term, 
-                vote_granted: false, 
-            });
+            return Ok(VoteResponse { term: state.current_term, vote_granted: false });
         }
 
-        // Rule 4: Log up to date Check (Election Safety)
-        // Candidate harus punya log yang minimal sama uptodate nya
         let last_log_index = self.storage.last_log_index()?;
         let last_log_term = self.get_log_term(last_log_index)?;
-
-        let log_is_ok = if request.last_log_term > last_log_term {
-            true
-        } else {
-            request.last_log_term == last_log_term && 
-            request.last_log_index >= last_log_index
+        let log_is_ok = if request.last_log_term > last_log_term { true } else {
+            request.last_log_term == last_log_term && request.last_log_index >= last_log_index
         };
 
         if log_is_ok {
-            // Berikan vote
             state.voted_for = Some(request.candidate_id.clone());
-            self.storage.set_voted_for(Some(request.candidate_id.clone()))?;
-
-            // Reset timer karena dengar kabar dari valid candidate
+            // UPDATED: Atomic Persistence
+            self.storage.save_hard_state(state.current_term, state.voted_for)?;
+            
             let mut timer = self.timer.lock().await;
             timer.reset_election_timer();
-
-            print!("Node {} memberikan vote ke {}", self.id, request.candidate_id);
-        
-            return  Ok(VoteResponse { 
-                term: state.current_term, 
-                vote_granted: true, 
-            });
+            return Ok(VoteResponse { term: state.current_term, vote_granted: true });
         } else {
-            println!("Node {} menolak vote ke {} (Log tidak update)", self.id, request.candidate_id);
-            return  Ok(VoteResponse { 
-                term: state.current_term, 
-                vote_granted: false, 
-            });
+            return Ok(VoteResponse { term: state.current_term, vote_granted: false });
         }
-
     }
 
     async fn on_vote_response(&self, peer_id:u64, response:VoteResponse) -> Result<()> {
         let mut state = self.state.lock().await;
-
-        // Ignore jika term lama
-        if response.term < state.current_term {
-            return Ok(());
-        }
+        if response.term < state.current_term { return Ok(()); }
         
-        // Jika response term > current term -> berarti ketinggalan -> jadi follower
         if response.term > state.current_term {
             state.current_term = response.term;
             state.role = RaftRole::Follower;
             state.voted_for = None;
             state.votes_received.clear();
             state.leader_id = None;
-
-            // Persist
-            self.storage.set_term(state.current_term)?;
-            self.storage.set_voted_for(None)?;
+            // UPDATED: Atomic Persistence
+            self.storage.save_hard_state(state.current_term, None)?;
             return Ok(());
         }
 
-        // Jika vote diterima dan kita masih Candidate
         if state.role == RaftRole::Candidate && response.vote_granted {
             state.votes_received.insert(peer_id);
-            
-            // Total peers di cluster + diri sendiri
             let cluster_size = state.peers.len() + 1; 
             let total_votes = state.votes_received.len();
             let quorum = (cluster_size / 2) + 1;
-
             println!("Node {} dapat vote dari {}. Total: {}/{}", self.id, peer_id, total_votes, cluster_size);
-
             if total_votes >= quorum {
                 println!("Node {} MENANG ELECTION! Menjadi LEADER Term {}", self.id, state.current_term);
                 state.role = RaftRole::Leader;
-                
-                // Init Volatile State Leader
                 let last_idx = self.storage.last_log_index()?;
-                let peers = state.peers.clone();
-                for peer in &peers {
-                    state.next_index.insert(*peer, last_idx + 1);
-                    state.match_index.insert(*peer, 0);
+                let peers_vec: Vec<u64> = state.peers.iter().cloned().collect();
+                for peer in peers_vec {
+                    state.next_index.insert(peer, last_idx + 1);
+                    state.match_index.insert(peer, 0);
                 }
-
-                // TODO: Trigger Heartbeat segera (akan dilakukan di run loop tick berikutnya atau panggil handler replication)
-                // self.send_append_entries().await?; 
             }
         }
-
-        return Ok(());
+        Ok(())
     }
 }

@@ -1,9 +1,51 @@
-use std::env;
-use crate::utils::parse_node_id;
+use clap::Parser;
+
+/// Konfigurasi CLI Arguments untuk Raft Node
+#[derive(Parser, Debug)]
+#[command(author, version, about, long_about = None)]
+pub struct Args {
+    /// ID unik node (u64)
+    #[arg(long, default_value_t = 1)]
+    pub node_id: u64,
+
+    /// Alamat gRPC listen (e.g., 0.0.0.0:50051)
+    #[arg(long, default_value = "0.0.0.0:50051")]
+    pub grpc_addr: String,
+
+    /// Alamat HTTP listen (e.g., 0.0.0.0:3000)
+    #[arg(long, default_value = "0.0.0.0:3000")]
+    pub http_addr: String,
+
+    /// List address peer gRPC (node lain), bisa dipanggil berulang: --peer host1:port --peer host2:port
+    #[arg(long = "peer")]
+    pub peers: Vec<String>,
+
+    /// Address Manager untuk streaming log
+    #[arg(long, default_value = "http://manager:8080")]
+    pub manager_addr: String,
+
+    /// Direktori data storage
+    #[arg(long, default_value = "./data")]
+    pub data_dir: String,
+
+    // --- Raft Policies (Optional overrides) ---
+
+    /// Interval Heartbeat (ms)
+    #[arg(long, default_value_t = 100)]
+    pub heartbeat_interval: u64,
+
+    /// Timeout Election Min (ms)
+    #[arg(long, default_value_t = 300)]
+    pub election_timeout_min: u64,
+
+    /// Timeout Election Max (ms)
+    #[arg(long, default_value_t = 600)]
+    pub election_timeout_max: u64,
+}
 
 /**
  * Server Configuration
- * Aplicable for global node
+ * Applicable for global node
  */
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -26,50 +68,27 @@ pub struct Config {
 }
 
 impl Config {
-    /// Memuat konfigurasi dari Environment Variables
-    pub fn load() -> Self {
-        let node_id_str = env::var("NODE_ID").unwrap_or_else(|_| "1".to_string());
-        let node_id = parse_node_id(&node_id_str);
-        let final_id = if node_id == 0 { 1 } else { node_id };
+    /// Memuat konfigurasi dari Args (CLI)
+    pub fn from_args(args: Args) -> Self {
+        // Kita langsung mapping dari Args ke Config struct
+        // Default values sudah ditangani oleh clap derive macro
         
-        return Self {
-            // node_id: env::var("NODE_ID")
-            //     .unwrap_or_else(|_| "1".to_string())
-            //     .parse()
-            //     .expect("NODE_ID harus berupa angka (u64)"),
-            node_id: final_id,
-
-            node_addr: env::var("NODE_ADDR").unwrap_or_else(|_| "0.0.0.0:50051".to_string()),
-            http_addr: env::var("HTTP_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string()),
-
-            // Peers dipisahkan koma, misal: "node-2:50051,node-3:50051"
-            peers: env::var("RAFT_PEERS")
-                .unwrap_or_default()
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect(),
+        Self {
+            node_id: args.node_id,
+            node_addr: args.grpc_addr,
+            http_addr: args.http_addr,
+            
+            // Peers diambil dari flag berulang --peer. 
+            // Jika kosong, berarti node sendirian (single node cluster start)
+            peers: args.peers,
                 
-            manager_addr: env::var("MANAGER_ADDR")
-                .unwrap_or_else(|_| "http://manager:9000".to_string()),
+            manager_addr: args.manager_addr,
 
-            // Default sesuai paper Raft (Heartbeat << Election Timeout)
-            heartbeat_interval: env::var("HEARTBEAT_INTERVAL")
-                .unwrap_or_else(|_| "100".to_string())// Default 100ms
-                .parse()
-                .unwrap_or(100),
-                
-            election_timeout_min: env::var("ELECTION_TIMEOUT_MIN")
-                .unwrap_or_else(|_| "300".to_string())// Default 300ms
-                .parse()
-                .unwrap_or(300),
-                
-            election_timeout_max: env::var("ELECTION_TIMEOUT_MAX")
-                .unwrap_or_else(|_| "600".to_string())// Default 600ms
-                .parse()
-                .unwrap_or(600),
+            heartbeat_interval: args.heartbeat_interval,
+            election_timeout_min: args.election_timeout_min,
+            election_timeout_max: args.election_timeout_max,
 
-            data_dir: env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_string()),
+            data_dir: args.data_dir,
         }
     }
 }

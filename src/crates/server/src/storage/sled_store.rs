@@ -1,4 +1,4 @@
-use sled::Db;
+use sled::{Db, Tree};
 use anyhow::{Result, anyhow};
 use serde::{Serialize, Deserialize};
 use super::StorageEngine;
@@ -11,29 +11,46 @@ struct HardState {
 
 /**
  * Implementasi StorageEngine menggunakan Sled (Embedded DB)
+ * Menggunakan Tree terpisah untuk isolasi Log, State, dan KV data.
  */
 #[derive(Clone, Debug)]
- pub struct DiskStorage {
-    db: Db, // Instance database sled
+pub struct DiskStorage {
+    db: Db,          // Instance database utama (handle)
+    log_tree: Tree,  // Namespace khusus Log Entry (Key: u64 BigEndian)
+    state_tree: Tree,// Namespace khusus HardState (Metadata Raft)
+    kv_tree: Tree,   // Namespace khusus Data Aplikasi (Key-Value)
 }
 
 impl DiskStorage {
     pub fn new(path: &str) -> Result<Self> {
         let db = sled::open(path)?;
-        Ok(Self { db })
+        
+        // Membuka tree terpisah untuk setiap jenis data
+        // Ini mencegah tabrakan key dan menjamin iterasi yang benar
+        let log_tree = db.open_tree("logs")?;
+        let state_tree = db.open_tree("state")?;
+        let kv_tree = db.open_tree("kv")?;
+
+        Ok(Self { 
+            db, 
+            log_tree, 
+            state_tree, 
+            kv_tree 
+        })
     }
 
     // -- Hard State (Term & Vote) -- 
+    // Disimpan di `state_tree`
     fn save_hard_state(&self, term: u64, voted_for: Option<u64>) -> Result<()> {
         let state = HardState { current_term: term, voted_for };
         let encoded = bincode::serialize(&state)?;
-        self.db.insert("hard_state", encoded)?;
-        self.db.flush()?;
+        self.state_tree.insert("hard_state", encoded)?;
+        self.state_tree.flush()?; // Flush tree spesifik
         Ok(())
     }
 
     fn load_hard_state(&self) -> Result<HardState> {
-        match self.db.get("hard_state")? {
+        match self.state_tree.get("hard_state")? {
             Some(data) => {
                 let decoded: HardState = bincode::deserialize(&data)?;
                 Ok(decoded)
@@ -44,6 +61,18 @@ impl DiskStorage {
 }
 
 impl StorageEngine for DiskStorage {
+
+    fn save_hard_state(&self, term: u64, voted_for: Option<u64>) -> Result<()> {
+        let state = HardState { current_term: term, voted_for };
+        let encoded = bincode::serialize(&state)?;
+        // Sled insert atomic untuk single key
+        self.state_tree.insert("hard_state", encoded)?;
+        self.state_tree.flush()?; 
+        Ok(())
+    }
+
+    // --- Metadata Implementation (State Tree) ---
+
     fn get_term(&self) -> Result<u64> {
         Ok(self.load_hard_state()?.current_term)
     }
@@ -64,57 +93,84 @@ impl StorageEngine for DiskStorage {
         self.save_hard_state(state.current_term, state.voted_for)
     }
 
+    // --- Log Implementation (Log Tree) ---
+
     fn append_log(&self, index: u64, entry: &[u8]) -> Result<()> {
+        // Menggunakan Big Endian bytes agar urutan key sesuai urutan angka (lexicographical order)
         let key = index.to_be_bytes();
-        self.db.insert(key, entry)?;
-        // TODO: Update 'last_index' metadata secara atomik agar performa last_log_index() cepat
+        self.log_tree.insert(key, entry)?;
+        // Kita tidak perlu flush setiap append jika performa diutamakan, 
+        // tapi untuk safety Raft, sebaiknya flush atau batch flush.
+        // Sled melakukan flush background, tapi kita bisa force jika perlu durable commit.
         Ok(())
     }
 
     fn get_log(&self, index: u64) -> Result<Option<Vec<u8>>> {
         let key = index.to_be_bytes();
-        match self.db.get(key)? {
+        match self.log_tree.get(key)? {
             Some(data) => Ok(Some(data.to_vec())),
             None => Ok(None),
         }
     }
 
     fn last_log_index(&self) -> Result<u64> {
-        // TODO: Logic ini perlu dioptimasi. Sled mengurutkan key secara lexicographical byte order.
-        // Kita perlu memastikan hanya key log (8 bytes) yang diambil, bukan key metadata lain.
-        match self.db.last()? {
+        // Karena `log_tree` HANYA berisi log dengan key u64 big-endian,
+        // method .last() dijamin mengembalikan index log tertinggi.
+        match self.log_tree.last()? {
             Some((key, _)) => {
+                // Pastikan key valid u64 bytes
                 if key.len() == 8 {
-                     let bytes: [u8; 8] = key[0..8].try_into().unwrap_or([0;8]);
-                     Ok(u64::from_be_bytes(bytes))
+                    let bytes: [u8; 8] = key[0..8].try_into().unwrap_or([0; 8]);
+                    Ok(u64::from_be_bytes(bytes))
                 } else {
-                    // Fallback jika DB berisi key lain (misal "hard_state") dan log kosong
-                    Ok(0)
+                    // Seharusnya tidak mungkin terjadi jika isolasi benar
+                    Err(anyhow!("Corrupt Log Index Key"))
                 }
             },
-            None => Ok(0),
+            None => Ok(0), // Log kosong
         }
     }
 
+    fn delete_logs_from(&self, from_index: u64) -> Result<()> {
+        let from_key = from_index.to_be_bytes();
+        
+        // 1. Scan semua key mulai dari from_index sampai akhir
+        // Kita harus mengumpulkan keys dulu (collect) karena tidak bisa iterasi sambil hapus di Sled iterator
+        let keys_to_remove: Vec<sled::IVec> = self.log_tree
+            .range(from_key..)
+            .keys()
+            .filter_map(|res| res.ok())
+            .collect();
+
+        // 2. Hapus satu per satu
+        for key in keys_to_remove {
+            self.log_tree.remove(&key)?;
+        }
+        
+        // 3. Flush untuk memastikan konsistensi disk
+        self.log_tree.flush()?;
+        Ok(())
+    }
+
+    // --- KV State Machine Implementation (KV Tree) ---
+
     fn apply_kv(&self, key: &str, value: &str) -> Result<()> {
-        let kv_key = format!("kv:{}", key);
-        self.db.insert(kv_key, value.as_bytes())?;
-        self.db.flush()?;
+        // Tidak perlu prefix "kv:" lagi karena sudah ada di Tree terpisah
+        self.kv_tree.insert(key, value.as_bytes())?;
+        self.kv_tree.flush()?;
         Ok(())
     }
     
     fn get_kv(&self, key: &str) -> Result<Option<String>> {
-        let kv_key = format!("kv:{}", key);
-        match self.db.get(kv_key)? {
+        match self.kv_tree.get(key)? {
             Some(data) => Ok(Some(String::from_utf8(data.to_vec())?)),
             None => Ok(None),
         }
     }
 
     fn delete_kv(&self, key: &str) -> Result<()> {
-        let kv_key = format!("kv:{}", key);
-        self.db.remove(kv_key)?;
-        self.db.flush()?;
+        self.kv_tree.remove(key)?;
+        self.kv_tree.flush()?;
         Ok(())
     }
 }

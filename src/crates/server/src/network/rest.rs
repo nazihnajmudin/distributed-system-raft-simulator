@@ -42,26 +42,17 @@ async fn handle_ping() -> Json<ClientResponse> {
 
 // Handler Read (GET) - Masih direct ke storage (Safe untuk Read)
 async fn handle_get_kv(
-    Extension(node): Extension<Arc<RaftNode>>,
     Path(key): Path<String>,
+    Extension(node): Extension<Arc<RaftNode>>,
 ) -> Json<ClientResponse> {
-    
-    // Langsung baca storage karena Read-Only tidak perlu masuk Raft Log (untuk Linearizability Read nanti perlu ReadIndex)
-    let result = node.storage.get_kv(&key);
-
-    match result {
-        Ok(opt_val) => Json(ClientResponse {
-            success: true,
-            data: opt_val, // Return Some(val) atau None
-            error: None,
-            leader_redirect: None,
-        }),
+    match node.linearizable_read(&key).await {
+        Ok(resp) => Json(resp),
         Err(e) => Json(ClientResponse {
             success: false,
             data: None,
             error: Some(e.to_string()),
             leader_redirect: None,
-        })
+        }),
     }
 }
 

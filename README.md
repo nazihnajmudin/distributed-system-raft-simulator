@@ -28,10 +28,9 @@
 ```bash
 docker network create cluster-net
 docker build -t raft-simulator:latest .
+docker run -it --rm --network cluster-net raft-simulator client --servers http://raft-node-1:3000 --verbose
 cd src
-cargo run -p client -- --servers http://localhost:3001,http://localhost:3002,http://localhost:3003,http://localhost:3004 --verbose
 cargo run -p manager
-
 ```
 
 # Hapus node

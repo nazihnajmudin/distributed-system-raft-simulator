@@ -64,10 +64,10 @@ impl ReplSession {
         println!("  GET <key>");
         println!("  DEL <key>");
         println!("  APPEND <key> <val>");
+        println!("  STRLN <key>  (Check Length)"); // [BARU]
+        println!("  PING         (Health Check)");  // [BARU]
         println!("  STATUS");
         println!("  EXIT");
-        
-        // [FIX] get_known_servers sekarang sudah ada
         println!("Connected to cluster via: {:?}", self.client.get_known_servers());
     }
     
@@ -90,6 +90,7 @@ impl ReplSession {
         let op = parts[0].to_uppercase();
         
         match op.as_str() {
+            // Group 1: Butuh Key (GET, DEL, STRLN)
             "GET" | "DEL" | "STRLN" => {
                 if parts.len() < 2 { return None; }
                 Some(ClientCmd {
@@ -98,10 +99,20 @@ impl ReplSession {
                     value: None,
                 })
             },
+            
+            // Group 2: Tidak Butuh Key/Value (PING, STATUS)
+            "PING" => {
+                Some(ClientCmd {
+                    op: "ping".to_string(),
+                    key: "".to_string(), // Dummy key
+                    value: None,
+                })
+            },
+            
+            // Group 3: Butuh Key & Value (SET, APPEND)
             "SET" | "APPEND" => {
                 if parts.len() < 3 { return None; }
                 let key = parts[1].to_string();
-                // Gabungkan sisa parts menjadi value (untuk string dengan spasi)
                 let value = parts[2..].join(" "); 
                 Some(ClientCmd {
                     op: op.to_lowercase(),

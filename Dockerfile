@@ -25,8 +25,11 @@ RUN apt-get update && apt-get install -y iproute2 iputils-ping curl ca-certifica
 WORKDIR /usr/local/bin
 
 # Copy binary
-COPY --from=builder /usr/src/app/target/release/server .
-COPY --from=builder /usr/src/app/target/release/manager .
+COPY --from=builder /usr/src/app/target/release/client ./client
+COPY --from=builder /usr/src/app/target/release/server ./server
+COPY --from=builder /usr/src/app/target/release/manager ./manager
+
+RUN chmod +x client server manager
 
 EXPOSE 3000 50051 8080 9000
 

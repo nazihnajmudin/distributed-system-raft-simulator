@@ -7,7 +7,7 @@ use serde_json::json;
 use tokio::sync::oneshot;
 
 use anyhow::Result;
-use crate::{core::node::RaftNode, network::grpc::{client::RaftClient, raft_proto::JoinRequest}};
+use crate::{core::node::{self, RaftNode}, network::grpc::{client::RaftClient, raft_proto::JoinRequest}};
 use crate::core::events::InternalEvent;
 use common::dto::{ClientCmd, ClientResponse, AdminJoinCmd};
 
@@ -19,7 +19,8 @@ pub fn app(node: Arc<RaftNode>) -> Router {
     Router::new()
         // Endpoint Ping & Get (Read Operations)
         .route("/ping", get(handle_ping))           
-        .route("/kv/:key", get(handle_get_kv))      
+        .route("/kv/:key", get(handle_get_kv))
+        .route("/strln/:key", get(handle_strln))
         
         // Endpoint Execute (Write & Complex Operations: Set, Del, Append, Strln)
         // http.rs akan mengirim 'strln' dan 'append' ke sini via POST
@@ -38,6 +39,31 @@ async fn handle_ping() -> Json<ClientResponse> {
         error: None,
         leader_redirect: None,
     })
+}
+
+// [BARU] Handler STRLN: Hitung panjang di server
+async fn handle_strln(
+    Path(key): Path<String>,
+    Extension(node): Extension<Arc<RaftNode>>,
+) -> Json<ClientResponse> {
+    // 1. Baca data secara konsisten (Linearizable Read)
+    match node.linearizable_read(&key).await {
+        Ok(mut resp) => {
+            if resp.success {
+                // 2. Hitung panjang string di Server
+                let len = match &resp.data {
+                    Some(val) => val.len(),
+                    None => 0, // Key tidak ada = panjang 0
+                };
+                // 3. Update data response dengan angka panjangnya
+                resp.data = Some(len.to_string());
+            }
+            Json(resp)
+        },
+        Err(e) => Json(ClientResponse {
+            success: false, data: None, error: Some(e.to_string()), leader_redirect: None,
+        }),
+    }
 }
 
 // Handler Read (GET) - Masih direct ke storage (Safe untuk Read)

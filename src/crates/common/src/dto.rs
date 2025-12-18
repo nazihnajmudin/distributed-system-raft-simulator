@@ -33,3 +33,17 @@ pub struct AdminJoinCmd {
     /// Alamat leader yang diketahui Manager (e.g., "http://node-1:50051")
     pub leader_addr: String,
 }
+
+// [BARU] Response dari Manager saat Node bertanya "Siapa saja di cluster?"
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ClusterInfo {
+    pub leader_id: Option<u64>,
+    pub nodes: Vec<NodeInfo>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub id: u64,
+    pub ip: String,
+    pub status: String,
+}

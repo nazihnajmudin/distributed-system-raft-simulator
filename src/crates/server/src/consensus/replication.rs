@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use common::dto::ClientCmd;
+use common::events::MonitorEvent;
 use prost::Message;
 use crate::core::events::InternalEvent;
 use crate::core::node::RaftNode;
@@ -98,7 +99,9 @@ impl ReplicationHandler for RaftNode {
                         };
                         let _ = tx.send(event).await;
                     },
-                    Err(_) => {}
+                    Err(e) => {
+                        println!("[RPC FAIL] AE -> Node {} Error: {}", peer_id, e);
+                    }
                 };
             });
         }
@@ -107,9 +110,14 @@ impl ReplicationHandler for RaftNode {
     }
 
     async fn handle_append_entries(&self, request: AppendEntriesRequest) -> Result<AppendEntriesResponse> {
+        // 1. Lock State
         let mut state = self.state.lock().await;
 
+        println!("[RPC HANDLER] Received AE from Node {} (Term {}) | My Term {}", 
+            request.leader_id, request.term, state.current_term);
+
         if request.term < state.current_term {
+            println!("[AE REJECT] Term Leader {} < My Term {}", request.term, state.current_term);
             return Ok(AppendEntriesResponse {
                 term: state.current_term,
                 success: false,
@@ -118,28 +126,38 @@ impl ReplicationHandler for RaftNode {
             });
         }
 
-        // UPDATED: Logic Safe Persistence
+        // Logic Safe Persistence (Update Term)
         if request.term > state.current_term {
             state.current_term = request.term;
-            state.voted_for = None; // Reset vote karena term baru
-            // Atomic persist
+            state.voted_for = None;
             self.storage.save_hard_state(state.current_term, None)?;
         }
-        // Jika term sama, state.voted_for tidak berubah
 
+        // Akui Leader
         state.role = RaftRole::Follower;
-        state.leader_id = Some(request.leader_id); 
+        state.leader_id = Some(request.leader_id);
         
+        // Simpan data yang dibutuhkan sebelum drop
+        let current_term = state.current_term;
+
+        // [FIX DEADLOCK] LEPAS LOCK STATE SEKARANG!
+        // Sebelum kita mencoba mengambil lock timer.
+        drop(state); 
+
+        // 2. Lock Timer & Reset (Aman, tidak memegang state)
         {
             let mut timer = self.timer.lock().await;
             timer.reset_election_timer();
+            println!("[TIMER] Reset Election Timer (Heartbeat Received)");
         }
 
+        // 3. Lanjutkan logic Storage (Tanpa State Lock)
+        // Storage access I/O safe dilakukan di sini
         let last_log_index = self.storage.last_log_index()?;
-        let current_term = state.current_term;
-        drop(state);
-
+        
+        // --- Validasi Log (PrevLogIndex & Term) ---
         if request.prev_log_index > last_log_index {
+            println!("[AE REJECT] Log Gap. PrevLogIdx {} > My LastLogIdx {}", request.prev_log_index, last_log_index);
             return Ok(AppendEntriesResponse {
                 term: current_term,
                 success: false,
@@ -158,12 +176,11 @@ impl ReplicationHandler for RaftNode {
             });
         }
 
+        // --- Append Logs ---
         let entries_count = request.entries.len() as u64;
         for entry in request.entries {
             let existing_term = self.get_log_term(entry.index)?;
             if existing_term != 0 && existing_term != entry.term {
-                println!("Conflict di index {}. Existing Term: {}, New Term: {}. Truncating...", 
-                    entry.index, existing_term, entry.term);
                 self.storage.delete_logs_from(entry.index)?;
             }
             let mut bytes = Vec::new();
@@ -171,16 +188,25 @@ impl ReplicationHandler for RaftNode {
             self.storage.append_log(entry.index, &bytes)?;
         }
 
-        let mut state = self.state.lock().await;
-        if request.leader_commit > state.commit_index {
-            let last_new_entry = request.prev_log_index + entries_count; 
-            state.commit_index = cmp::min(request.leader_commit, last_new_entry);
-            drop(state); 
-            if let Err(e) = self.apply_to_state_machine().await {
-                println!("Error apply: {}", e);
+        // --- Update Commit Index ---
+        // Kita butuh lock state lagi sebentar di sini, tapi HANYA State.
+        // Tidak ada timer lock yang terlibat, jadi aman.
+        {
+            let mut state = self.state.lock().await;
+            if request.leader_commit > state.commit_index {
+                let last_new_entry = request.prev_log_index + entries_count; 
+                state.commit_index = cmp::min(request.leader_commit, last_new_entry);
+                
+                // Lepas lock sebelum apply (karena apply mungkin lama/kirim event channel)
+                drop(state); 
+
+                if let Err(e) = self.apply_to_state_machine().await {
+                    println!("Error apply: {}", e);
+                }
             }
         }
 
+        println!("[AE SUCCESS] Accepted logs from Node {}", request.leader_id);
         Ok(AppendEntriesResponse {
             term: current_term,
             success: true,
@@ -273,6 +299,24 @@ impl ReplicationHandler for RaftNode {
                         "set" => {
                             if let Some(val) = cmd.value {
                                 self.storage.apply_kv(&cmd.key, &val)?;
+
+                                // [BARU] PUSH EVENT: KV Updated
+                                let mon_tx = self.monitor_tx.clone();
+                                let nid = format!("node-{}", self.id);
+                                let kv_payload = serde_json::json!({
+                                    "key": cmd.key,
+                                    "value": val
+                                });
+                                
+                                tokio::spawn(async move {
+                                    let event = MonitorEvent {
+                                        timestamp: 0,
+                                        node_id: nid,
+                                        event_type: common::events::EventType::KvUpdate,
+                                        payload: kv_payload,
+                                    };
+                                    let _ = mon_tx.send(event).await;
+                                });
                             }
                         },
                         "del" => {
@@ -284,9 +328,75 @@ impl ReplicationHandler for RaftNode {
                             let append_val = cmd.value.unwrap_or_default();
                             let new_val = format!("{}{}", old_val, append_val);
                             self.storage.apply_kv(&cmd.key, &new_val)?;
+
+                            // [BARU] PUSH EVENT: KV Updated
+                            let mon_tx = self.monitor_tx.clone();
+                            let nid = format!("node-{}", self.id);
+                            let kv_payload = serde_json::json!({
+                                "key": cmd.key,
+                                "value": new_val
+                            });
+                            
+                            tokio::spawn(async move {
+                                let event = MonitorEvent {
+                                    timestamp: 0,
+                                    node_id: nid,
+                                    event_type: common::events::EventType::KvUpdate,
+                                    payload: kv_payload,
+                                };
+                                let _ = mon_tx.send(event).await;
+                            });
                         },
                         // "strln" adalah Read-Only operation, tidak perlu diaplikasikan ke storage
                         // karena state tidak berubah. Client akan membaca hasilnya via GET/Execute langsung.
+                        // [BARU] Handle Config Change
+                        "config_add" => {
+                            let node_id: u64 = cmd.key.parse().unwrap_or(0);
+                            let address = cmd.value.clone().unwrap_or_default();
+                            
+                            if node_id != 0 && !address.is_empty() {
+                                println!("Applying ConfigChange: Add Node {} @ {}", node_id, address);
+                                
+                                // A. PERSIST KE DISK (PENTING!)
+                                if let Err(e) = self.storage.save_peer(node_id, address.clone()) {
+                                    eprintln!("Gagal menyimpan peer ke disk: {}", e);
+                                }
+
+                                // B. Update Logical Peers (Raft State)
+                                {
+                                    let mut state = self.state.lock().await;
+                                    if !state.peers.contains(&node_id) && node_id != self.id {
+                                        state.peers.insert(node_id);
+                                        // Init index tracking jika kita leader
+                                        if state.role == RaftRole::Leader {
+                                            let last_idx = self.storage.last_log_index().unwrap_or(0);
+                                            state.next_index.insert(node_id, last_idx + 1);
+                                            state.match_index.insert(node_id, 0);
+                                        }
+                                    }
+                                }
+
+                                // B. Update Connection (Grpc Client)
+                                // Semua node (leader & follower) harus bisa connect ke node baru
+                                if !self.peers.contains_key(&node_id) && node_id != self.id {
+                                    let address_clone = address.clone();
+                                    let peers_map = self.peers.clone(); // Clone Arc/DashMap reference
+                                    
+                                    // Connect di background agar apply tidak blocking lama
+                                    tokio::spawn(async move {
+                                        match crate::network::grpc::client::RaftClient::connect(address_clone.clone()).await {
+                                            Ok(client) => {
+                                                peers_map.insert(node_id, client);
+                                                println!("Koneksi gRPC ke Node Baru {} terbentuk.", node_id);
+                                            },
+                                            Err(e) => println!("Gagal connect ke Node Baru {}: {}", node_id, e),
+                                        }
+                                    });
+                                }
+                                
+                                // [Opsional] Push event ke Manager untuk update visual topologi (jika ada fitur graph)
+                            }
+                        },
                         _ => {}
                     }
                 }

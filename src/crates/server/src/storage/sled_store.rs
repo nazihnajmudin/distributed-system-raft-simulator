@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use sled::{Db, Tree};
 use anyhow::{Result, anyhow};
 use serde::{Serialize, Deserialize};
@@ -19,6 +21,7 @@ pub struct DiskStorage {
     log_tree: Tree,  // Namespace khusus Log Entry (Key: u64 BigEndian)
     state_tree: Tree,// Namespace khusus HardState (Metadata Raft)
     kv_tree: Tree,   // Namespace khusus Data Aplikasi (Key-Value)
+    peers_tree: Tree,
 }
 
 impl DiskStorage {
@@ -30,12 +33,14 @@ impl DiskStorage {
         let log_tree = db.open_tree("logs")?;
         let state_tree = db.open_tree("state")?;
         let kv_tree = db.open_tree("kv")?;
+        let peers_tree = db.open_tree("peers")?;
 
         Ok(Self { 
             db, 
             log_tree, 
             state_tree, 
-            kv_tree 
+            kv_tree,
+            peers_tree
         })
     }
 
@@ -63,9 +68,9 @@ impl DiskStorage {
 impl StorageEngine for DiskStorage {
 
     fn save_hard_state(&self, term: u64, voted_for: Option<u64>) -> Result<()> {
+        println!("[STORAGE] Persisting HardState: Term={}, VotedFor={:?}", term, voted_for); // LOG
         let state = HardState { current_term: term, voted_for };
         let encoded = bincode::serialize(&state)?;
-        // Sled insert atomic untuk single key
         self.state_tree.insert("hard_state", encoded)?;
         self.state_tree.flush()?; 
         Ok(())
@@ -96,6 +101,7 @@ impl StorageEngine for DiskStorage {
     // --- Log Implementation (Log Tree) ---
 
     fn append_log(&self, index: u64, entry: &[u8]) -> Result<()> {
+        println!("[STORAGE] Appending Log Index={}", index); // LOG
         // Menggunakan Big Endian bytes agar urutan key sesuai urutan angka (lexicographical order)
         let key = index.to_be_bytes();
         self.log_tree.insert(key, entry)?;
@@ -106,6 +112,7 @@ impl StorageEngine for DiskStorage {
     }
 
     fn get_log(&self, index: u64) -> Result<Option<Vec<u8>>> {
+        // println!("[STORAGE] Reading Log Index={}", index);
         let key = index.to_be_bytes();
         match self.log_tree.get(key)? {
             Some(data) => Ok(Some(data.to_vec())),
@@ -172,5 +179,50 @@ impl StorageEngine for DiskStorage {
         self.kv_tree.remove(key)?;
         self.kv_tree.flush()?;
         Ok(())
+    }
+
+    fn get_all_kv(&self) -> Result<HashMap<String, String>> {
+        let mut map = HashMap::new();
+        
+        // Iterasi seluruh item di kv_tree
+        for item in self.kv_tree.iter() {
+            let (k, v) = item?; // Handle potential Sled error
+            
+            // Convert bytes ke String (asumsi data valid UTF-8)
+            let key_str = String::from_utf8(k.to_vec())
+                .map_err(|e| anyhow!("Invalid UTF-8 Key: {}", e))?;
+            let val_str = String::from_utf8(v.to_vec())
+                .map_err(|e| anyhow!("Invalid UTF-8 Value: {}", e))?;
+                
+            map.insert(key_str, val_str);
+        }
+        
+        Ok(map)
+    }
+
+    // [BARU] Implementasi Persistensi Peer
+    fn save_peer(&self, node_id: u64, addr: String) -> Result<()> {
+        let key = node_id.to_be_bytes();
+        self.peers_tree.insert(key, addr.as_bytes())?;
+        self.peers_tree.flush()?;
+        Ok(())
+    }
+
+    fn get_peers(&self) -> Result<HashMap<u64, String>> {
+        let mut peers = HashMap::new();
+        for item in self.peers_tree.iter() {
+            let (k, v) = item?;
+            
+            // Parse Key (u64)
+            let bytes = k.to_vec();
+            if bytes.len() != 8 { continue; }
+            let id = u64::from_be_bytes(bytes.try_into().unwrap());
+            
+            // Parse Value (String Address)
+            let addr = String::from_utf8(v.to_vec())?;
+            
+            peers.insert(id, addr);
+        }
+        Ok(peers)
     }
 }

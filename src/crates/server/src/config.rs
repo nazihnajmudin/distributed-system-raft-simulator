@@ -35,11 +35,11 @@ pub struct Args {
     pub heartbeat_interval: u64,
 
     /// Timeout Election Min (ms)
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = 500)]
     pub election_timeout_min: u64,
 
     /// Timeout Election Max (ms)
-    #[arg(long, default_value_t = 600)]
+    #[arg(long, default_value_t = 1000)]
     pub election_timeout_max: u64,
 }
 

@@ -6,6 +6,10 @@ pub enum EventType {
     StateChange,    // Perubahan Role/Term
     Heartbeat,      // Event kirim/terima heartbeat
     Election,       // Event pemilu
+    DockerLog,
+    // [BARU] Event Data Push
+    RaftLogEntry,   // Saat ada log baru di-append
+    KvUpdate,       // Saat ada data KV di-apply
 }
 
 /**

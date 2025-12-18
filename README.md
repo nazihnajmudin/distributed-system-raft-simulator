@@ -28,7 +28,8 @@
 ```bash
 docker network create cluster-net
 docker build -t raft-simulator:latest .
-docker run -it --rm --network cluster-net raft-simulator client --servers http://raft-node-1:3000 --verbose
+docker run -it --rm --network cluster-net raft-simulator \
+  client --servers http://raft-node-1:3000,http://raft-node-2:3000,http://raft-node-3:3000,http://raft-node-4:3000 --verbose
 cd src
 cargo run -p manager
 ```

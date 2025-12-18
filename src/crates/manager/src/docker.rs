@@ -1,16 +1,17 @@
 use bollard::Docker;
 use bollard::container::{
-    CreateContainerOptions, Config as ContainerConfig, 
-    StartContainerOptions, StopContainerOptions, RemoveContainerOptions, ListContainersOptions
+    Config as ContainerConfig, CreateContainerOptions, ListContainersOptions, LogsOptions, RemoveContainerOptions, StartContainerOptions, StopContainerOptions
 };
 // [FIX] Import Exec Options
 use bollard::exec::{CreateExecOptions, StartExecOptions}; 
 // [FIX] Gunakan HostConfig dari models agar public
 use bollard::models::{ContainerSummary, HostConfig, PortBinding}; 
 use anyhow::{Result, anyhow};
+use reqwest::Client;
 use std::collections::HashMap;
 use std::default::Default;
 use std::env;
+use std::time::Duration;
 
 /**
  * Wrapper untuk interaksi dengan Docker API
@@ -33,8 +34,10 @@ pub struct DockerOps {
 pub struct NodeStatus {
     pub container_id: String,
     pub name: String,
-    pub status: String, // "running", "exited", etc
+    pub status: String,
     pub ip_address: Option<String>,
+    pub role: String,
+    pub term: u64,
 }
 
 impl DockerOps {
@@ -55,43 +58,59 @@ impl DockerOps {
 
     /// Mendapatkan list node yang sedang aktif/exist
     pub async fn list_nodes(&self) -> Result<Vec<NodeStatus>> {
-        let options = ListContainersOptions::<String> {
-            all: true,
-            ..Default::default()
-        };
-
+        let options = ListContainersOptions::<String> { all: true, ..Default::default() };
         let containers = self.client.list_containers(Some(options)).await?;
+        
         let mut nodes = Vec::new();
+        // Timeout sangat pendek agar UI responsif
+        let http_client = Client::builder().timeout(Duration::from_millis(150)).build()?; 
 
         for container in containers {
-            // Filter hanya container yang namanya diawali node_prefix
-            let name = container.names.as_ref()
-                .and_then(|n| n.first())
-                .map(|n| n.trim_start_matches('/'))
-                .unwrap_or("");
+            let name = container.names.as_ref().and_then(|n| n.first()).map(|n| n.trim_start_matches('/')).unwrap_or("");
 
             if name.starts_with(&self.node_prefix) {
-                // Ambil IP Address dari Network Settings jika ada
+                // Ambil ID dari nama (contoh: "raft-node-1" -> 1)
+                let node_id_str = name.replace(&format!("{}-", self.node_prefix), "");
+                let node_id: u64 = node_id_str.parse().unwrap_or(0);
+                
+                // [FIX] Gunakan Port Host (localhost:3000+ID)
+                // Karena Manager berjalan di Host, kita harus tembak port forwarding-nya
+                let host_port = 3000 + node_id;
+                let url = format!("http://127.0.0.1:{}/status", host_port);
+
+                // Fetch Raft Status via HTTP
+                let (role, term) = match http_client.get(&url).send().await {
+                    Ok(resp) => {
+                        if let Ok(json) = resp.json::<serde_json::Value>().await {
+                            (
+                                json["role"].as_str().unwrap_or("Unknown").to_string(),
+                                json["term"].as_u64().unwrap_or(0)
+                            )
+                        } else { ("Unknown".to_string(), 0) }
+                    },
+                    Err(_) => {
+                        // Jika gagal connect ke localhost, berarti container mati atau hang
+                        ("Unreachable".to_string(), 0)
+                    }
+                };
+                
+                // Ambil IP Internal hanya untuk display info saja
                 let ip = if let Some(nets) = container.network_settings.as_ref().and_then(|n| n.networks.as_ref()) {
                     nets.get(&self.network_name).and_then(|endpoint| endpoint.ip_address.clone())
-                } else {
-                    None
-                };
+                } else { None };
 
                 nodes.push(NodeStatus {
                     container_id: container.id.unwrap_or_default(),
                     name: name.to_string(),
                     status: container.state.unwrap_or("unknown".to_string()),
                     ip_address: ip,
+                    role,
+                    term,
                 });
             }
         }
         
-        // Sort by Node ID (parsed from name)
-        nodes.sort_by_key(|n| {
-            n.name.replace(&format!("{}-", self.node_prefix), "").parse::<u64>().unwrap_or(0)
-        });
-
+        nodes.sort_by_key(|n| n.name.replace(&format!("{}-", self.node_prefix), "").parse::<u64>().unwrap_or(0));
         Ok(nodes)
     }
 
@@ -149,11 +168,15 @@ impl DockerOps {
             cmd: Some(cmd),
             hostname: Some(container_name.clone()),
             host_config: Some(HostConfig {
-                binds: Some(vec![bind_mount]), // Gunakan path absolute
+                binds: Some(vec![bind_mount]), 
                 network_mode: Some(self.network_name.clone()),
                 cap_add: Some(vec!["NET_ADMIN".to_string()]), 
-                // [FIX] Masukkan port binding ke sini
                 port_bindings: Some(port_bindings),
+                
+                // [FIX] Tambahkan mapping ini agar container bisa panggil 'manager'
+                // "host-gateway" adalah magic string di Docker yang menunjuk ke IP Host
+                extra_hosts: Some(vec!["manager:host-gateway".to_string()]),
+                
                 ..Default::default()
             }),
             ..Default::default()
@@ -247,5 +270,21 @@ impl DockerOps {
         let container = format!("{}-{}", self.node_prefix, node_id);
         println!("[Chaos] Resetting network rules for {}", container);
         self.exec_cmd(&container, vec!["tc", "qdisc", "del", "dev", "eth0", "root"]).await
+    }
+
+    // [BARU] Fungsi Streaming Logs
+    // Mengembalikan Stream Log dari Docker (mirip docker logs -f)
+    pub fn stream_logs(&self, node_id: u64) -> impl futures_util::Stream<Item = Result<bollard::container::LogOutput, bollard::errors::Error>> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        
+        let options = LogsOptions::<String> {
+            follow: true,      // Realtime (-f)
+            stdout: true,
+            stderr: true,
+            tail: "50".to_string(), // Ambil 50 baris terakhir saat buka
+            ..Default::default()
+        };
+        
+        self.client.logs(&container_name, Some(options))
     }
 }

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use common::dto::{ClientCmd, ClientResponse};
+use common::events::MonitorEvent;
 use prost::Message;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use dashmap::DashMap; // Import DashMap
@@ -41,6 +42,8 @@ pub struct RaftNode {
 
     // Channel internal
     pub event_tx: mpsc::Sender<InternalEvent>,
+    // [BARU] Channel ke MonitorClient (TCP ke Manager)
+    pub monitor_tx: mpsc::Sender<MonitorEvent>,
     pub pending_responses: Mutex<HashMap<u64, oneshot::Sender<ClientResponse>>>,
 }
 
@@ -49,57 +52,72 @@ impl RaftNode {
         config: Config, 
         storage: Box<dyn StorageEngine>,
         event_tx: mpsc::Sender<InternalEvent>,
+        monitor_tx: mpsc::Sender<MonitorEvent>,
     ) -> Result<Arc<Self>> {
         
         let initial_term = storage.get_term()?;
         let initial_voted_for = storage.get_voted_for()?;
-
-        let peers = DashMap::new();
-        let mut peer_ids: HashSet<u64> = HashSet::new();
         
-        // UPDATED: Parsing Peer Config secara Deterministik
-        // Format Config CLI: --peer "2=127.0.0.1:50052"
-        for peer_cfg in &config.peers {
-            // Parsing format "ID=ADDRESS"
-            let parts: Vec<&str> = peer_cfg.split('=').collect();
-            if parts.len() != 2 {
-                eprintln!("ERROR: Format peer salah: '{}'. Gunakan format 'ID=ADDRESS' (e.g., 2=127.0.0.1:50052)", peer_cfg);
-                continue; // Skip atau bisa panic jika ingin strict
-            }
+        // 1. Load Peers dari Storage (Disk)
+        let mut combined_peers = storage.get_peers().unwrap_or_default();
 
-            let peer_id: u64 = parts[0].parse().unwrap_or(0);
-            let peer_addr = parts[1].to_string();
-
-            if peer_id == 0 || peer_id == config.node_id {
-                continue;
-            }
-
-            println!("Node {}: Mengonfigurasi Peer {} di {}", config.node_id, peer_id, peer_addr);
-            peer_ids.insert(peer_id);
-
-            // Coba connect (Best effort saat startup)
-            match RaftClient::connect(peer_addr.clone()).await {
-                Ok(client) => {
-                    peers.insert(peer_id, client);
-                },
-                Err(e) => {
-                    println!("WARNING: Gagal connect ke peer {}: {}. Akan dicoba nanti.", peer_id, e);
-                    // Tetap masukkan ke peer_ids agar logika consensus tahu dia ada
+        // 2. [SKENARIO 1] Discovery via Manager
+        // Hubungi Manager http://manager:8081/cluster-info
+        println!("[BOOT] Menghubungi Manager untuk Discovery...");
+        let client = reqwest::Client::new();
+        // Asumsi hostname manager adalah "manager" di docker-compose
+        match client.get("http://manager:8081/cluster-info").timeout(Duration::from_secs(5)).send().await {
+            Ok(resp) => {
+                if let Ok(info) = resp.json::<common::dto::ClusterInfo>().await {
+                    println!("[BOOT] Menerima info cluster dari Manager: {} nodes", info.nodes.len());
+                    for node in info.nodes {
+                        if node.id != config.node_id && node.id != 0 {
+                            // Format alamat internal docker: raft-node-{id}:50051
+                            // Atau gunakan IP dari manager jika direct routing
+                            let addr = format!("raft-node-{}:50051", node.id);
+                            combined_peers.insert(node.id, addr.clone());
+                            
+                            // Persist ke disk agar next restart tidak perlu tanya manager lagi
+                            let _ = storage.save_peer(node.id, addr); 
+                        }
+                    }
                 }
+            },
+            Err(e) => {
+                // Tambahkan detail error
+                println!("[BOOT] Gagal menghubungi Manager (Mode Offline?): {}", e);
+                println!("[BOOT] Pastikan Manager berjalan dan port 8081 terbuka.");
             }
+        }
+
+        // 3. Setup Client gRPC
+        let peers = DashMap::new();
+        let mut peer_ids = HashSet::new();
+
+        for (pid, addr) in combined_peers {
+             println!("[BOOT] Menambahkan Peer Node {} ({})", pid, addr);
+             peer_ids.insert(pid);
+             // Connect Async... (kode lama)
+             let peers_clone = peers.clone();
+             tokio::spawn(async move {
+                 // ... connect logic ...
+                 if let Ok(c) = RaftClient::connect(addr).await {
+                     peers_clone.insert(pid, c);
+                 }
+             });
         }
         
         let mut state = RaftState::new(peer_ids);
         state.current_term = initial_term;
         state.voted_for = initial_voted_for;
         
-        let timer = TimerImpl::new(
+        let mut timer = TimerImpl::new(
             config.election_timeout_min, 
             config.election_timeout_max, 
             config.heartbeat_interval
         );
 
-        // Task 5.3 Preparation: Set interval behavior di run()
+        timer.reset_election_timer();
         
         Ok(Arc::new(Self {
             id: config.node_id,
@@ -111,6 +129,7 @@ impl RaftNode {
             timer: Mutex::new(Box::new(timer)),
             peers,
             event_tx,
+            monitor_tx,
             pending_responses: Mutex::new(HashMap::new()),
         }))
     }
@@ -120,27 +139,25 @@ impl RaftNode {
     pub async fn run(self: Arc<Self>, mut rx: mpsc::Receiver<InternalEvent>) -> Result<()> {
         println!("Node {} running logic loop...", self.id);
         
-        // 1. Spawn Background Ticker Task
-        // Task ini bertugas mengirim sinyal 'Tick' ke event loop utama.
-        // Dengan masuk antrean yang sama (mpsc), Tick tidak akan di-starve oleh network event.
+        // 1. Spawn Background Ticker (Heartbeat/Election Timer)
         let tx_ticker = self.event_tx.clone();
         tokio::spawn(async move {
-            // Interval tick resolusi tinggi (misal 20ms) agar timer check cukup akurat
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(20));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            
             loop {
                 interval.tick().await;
-                // Kirim tick ke main loop
-                if tx_ticker.send(InternalEvent::Tick).await.is_err() {
-                    // Main loop dropped receiver (shutdown), stop ticker
-                    break;
-                }
+                if tx_ticker.send(InternalEvent::Tick).await.is_err() { break; }
             }
         });
 
-        // 2. Main Event Processing Loop
-        // Tidak ada lagi select! yang kompleks. Semua adalah Event.
+        // 2. Spawn Discovery & Reconnect Loop
+        let node_discovery = self.clone(); // self di sini sudah Arc<Self>
+        tokio::spawn(async move {
+            // Panggil tanpa .await dulu karena signature berubah menjadi consume self
+            node_discovery.start_discovery_monitor().await;
+        });
+
+        // 3. Main Event Processing Loop
         while let Some(event) = rx.recv().await {
             self.handle_event(event).await?;
         }
@@ -226,6 +243,26 @@ impl RaftNode {
         let mut entry_bytes = Vec::new();
         entry.encode(&mut entry_bytes)?; // Protobuf encode
         self.storage.append_log(new_index, &entry_bytes)?;
+
+        // [BARU] PUSH EVENT: Raft Log Entry Created
+        // Kita kirim asinkron, jangan tunggu/await
+        let mon_tx = self.monitor_tx.clone();
+        let nid = format!("node-{}", self.id);
+        let log_payload = serde_json::json!({
+            "index": new_index,
+            "term": current_term,
+            "command": format!("{} {}", cmd.op, cmd.key) // Ringkasan command
+        });
+
+        tokio::spawn(async move {
+            let event = MonitorEvent {
+                timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+                node_id: nid,
+                event_type: common::events::EventType::RaftLogEntry,
+                payload: log_payload,
+            };
+            let _ = mon_tx.send(event).await;
+        });
 
         println!("Leader Proposed Log Index: {} (Term {})", new_index, current_term);
 
@@ -317,8 +354,7 @@ impl RaftNode {
         Ok(())
     }
 
-
-pub async fn linearizable_read(self: &Arc<Self>, key: &str) -> Result<ClientResponse> {
+    pub async fn linearizable_read(self: &Arc<Self>, key: &str) -> Result<ClientResponse> {
         // Loop retry check quorum
         // Timeout total misal 2 detik
         let start_time = Instant::now();
@@ -384,6 +420,89 @@ pub async fn linearizable_read(self: &Arc<Self>, key: &str) -> Result<ClientResp
 
                 // Wait sebentar sebelum cek lagi
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    // Ubah &self menjadi self: Arc<Self>
+    async fn start_discovery_monitor(self: Arc<Self>) { 
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+        // Ganti URL sesuai environment (manager:8081 untuk docker, localhost:8081 untuk local)
+        let manager_url = "http://manager:8081/cluster-info"; 
+
+        loop {
+            interval.tick().await;
+
+            // A. Fetch Info dari Manager
+            match client.get(manager_url).send().await {
+                Ok(resp) => {
+                    if let Ok(info) = resp.json::<common::dto::ClusterInfo>().await {
+                        // Iterasi semua node yang dilaporkan Manager
+                        for node_info in info.nodes {
+                            // Skip diri sendiri
+                            if node_info.id == self.id || node_info.id == 0 { continue; }
+
+                            let peer_addr = format!("raft-node-{}:50051", node_info.id);
+                            
+                            // B. Cek apakah ini Node Baru?
+                            let is_new = {
+                                let state = self.state.lock().await;
+                                !state.peers.contains(&node_info.id)
+                            };
+
+                            if is_new {
+                                println!("[DISCOVERY] Menemukan Node Baru: {} ({})", node_info.id, peer_addr);
+                                let _ = self.storage.save_peer(node_info.id, peer_addr.clone());
+                                
+                                {
+                                    let mut state = self.state.lock().await;
+                                    state.peers.insert(node_info.id);
+                                    let last_idx = self.storage.last_log_index().unwrap_or(0);
+                                    state.next_index.insert(node_info.id, last_idx + 1);
+                                    state.match_index.insert(node_info.id, 0);
+                                }
+                                
+                                // [TAMBAHAN BARU] Connect & LANGSUNG KIRIM HEARTBEAT
+
+                                // let tx: mpsc::Sender<InternalEvent> = self.event_tx.clone();
+                                // tokio::spawn(async move {
+                                //     // Paksa Tick segera agar heartbeat jalan tanpa menunggu timer 100ms
+                                //     let _ = tx.send(InternalEvent::Tick).await;
+                                // });
+                            }
+
+                            // B. Reconnect Logic (DENGAN FIX CLONE)
+                            if !self.peers.contains_key(&node_info.id) {
+                                let pid = node_info.id;
+                                let paddr = peer_addr.clone();
+                                
+                                // [FIX] Clone Arc<RaftNode> agar merujuk ke object yang SAMA
+                                let node_clone = self.clone(); 
+                                
+                                tokio::spawn(async move {
+                                    match RaftClient::connect(paddr.clone()).await {
+                                        Ok(client) => {
+                                            println!("[CONNECT] Berhasil terhubung ke Node {}", pid);
+                                            // INSERT KE MAP ASLI VIA ARC
+                                            node_clone.peers.insert(pid, client);
+                                            
+                                            // Kirim Heartbeat Pancingan
+                                            let tx = node_clone.event_tx.clone();
+                                            let _ = tx.send(InternalEvent::Tick).await;
+                                        },
+                                        Err(e) => {
+                                            println!("[CONNECT FAIL] {}", e.to_string()); 
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                },
+                Err(_) => {
+                    // Manager mungkin belum siap, ignore.
+                }
             }
         }
     }

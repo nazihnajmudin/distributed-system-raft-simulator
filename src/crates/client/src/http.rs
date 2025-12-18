@@ -5,25 +5,23 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 pub struct RaftHttpClient {
-    // Kita hanya perlu tahu URL leader saat ini
     current_leader_url: String,
+    // [FIX] Simpan daftar semua server untuk failover jika leader mati
+    known_servers: Vec<String>, 
     http_client: Client,
     verbose: bool,
 }
 
 impl RaftHttpClient {
-    // Constructor jauh lebih simpel
     pub fn new(servers: Vec<String>, timeout_secs: u64, verbose: bool) -> Result<Self> {
         if servers.is_empty() {
             return Err(anyhow!("Butuh setidaknya satu seed server"));
         }
         
-        // Ambil server pertama saja sebagai Seed
-        let seed_server = if servers[0].starts_with("http") {
-            servers[0].clone()
-        } else {
-            format!("http://{}", servers[0])
-        };
+        // Normalisasi URL
+        let normalized_servers: Vec<String> = servers.iter().map(|s| {
+            if s.starts_with("http") { s.clone() } else { format!("http://{}", s) }
+        }).collect();
 
         let timeout = Duration::from_secs(timeout_secs);
         let http_client = Client::builder()
@@ -31,24 +29,24 @@ impl RaftHttpClient {
             .build()?;
             
         Ok(Self {
-            current_leader_url: seed_server,
+            current_leader_url: normalized_servers[0].clone(),
+            known_servers: normalized_servers, // Simpan list
             http_client,
             verbose,
         })
     }
     
     pub async fn send_command(&mut self, op: &str, key: &str, value: Option<String>) -> Result<String> {
-        let max_retries = 5;
+        let max_retries = 10; // Naikkan retry count
         let mut attempt = 0;
-        // Backoff lebih cepat karena di jaringan lokal internal
-        let mut current_delay = Duration::from_millis(50); 
+        let mut current_delay = Duration::from_millis(100); 
         
         let op_lower = op.to_lowercase();
 
         loop {
             attempt += 1;
             
-            // Routing Logic (GET/POST)
+            // Routing Logic
             let (url, method) = match op_lower.as_str() {
                 "get" => (format!("{}/kv/{}", self.current_leader_url, key), reqwest::Method::GET),
                 "strln" => (format!("{}/strln/{}", self.current_leader_url, key), reqwest::Method::GET),
@@ -72,22 +70,19 @@ impl RaftHttpClient {
                     if resp.status().is_success() {
                         match resp.json::<ClientResponse>().await {
                             Ok(client_resp) => {
-                                // [LOGIKA BARU] Smart Redirect via DNS Docker
+                                // [CASE 1] Redirect dari Server (Node Hidup tapi bukan Leader)
                                 if let Some(leader_hint) = client_resp.leader_redirect {
-                                    // Hint dari server biasanya berupa ID: "4" atau "node-4"
-                                    // Kita bersihkan dulu string-nya
                                     let target_id = leader_hint.replace("node-", "").replace("raft-node-", "");
                                     
-                                    // KONSTRUKSI URL BARU
-                                    // Di dalam docker, formatnya pasti: http://raft-node-{ID}:3000
+                                    // Construct URL baru untuk docker DNS
                                     let new_leader_url = format!("http://raft-node-{}:3000", target_id);
                                     
                                     if self.verbose {
-                                        println!("[Redirect] Leader adalah Node {}. Pindah ke: {}", target_id, new_leader_url);
+                                        println!("[Redirect] Pindah ke Leader: {}", new_leader_url);
                                     }
                                     
                                     self.current_leader_url = new_leader_url;
-                                    continue; // Retry langsung ke alamat baru
+                                    continue; // Retry langsung ke leader baru
                                 }
 
                                 if client_resp.success {
@@ -99,31 +94,51 @@ impl RaftHttpClient {
                             },
                             Err(_) => {}
                         }
+                    } else {
+                        // Server error (500), coba node lain
+                        if self.verbose { eprintln!("[Error] HTTP {}", resp.status()); }
                     }
                 },
                 Err(e) => {
+                    // [CASE 2] Network Error (Timeout/Refused) -> Node Mati!
                     if self.verbose { eprintln!("[Error] Network: {}", e); }
                 }
             }
 
             if attempt >= max_retries {
-                return Err(anyhow!("Gagal menghubungi cluster."));
+                return Err(anyhow!("Gagal menghubungi cluster setelah {} percobaan.", max_retries));
             }
 
-            // Jika timeout (misal node mati total), kita tidak punya failover list lagi.
-            // Client akan terus mencoba seed awal atau leader terakhir.
-            // Ini trade-off kesederhanaan.
+            // [FAILOVER] Jika sampai sini (Network Error atau HTTP Error), lakukan Round Robin
+            self.failover_round_robin();
+            
             sleep(current_delay).await;
-            current_delay = std::cmp::min(current_delay * 2, Duration::from_secs(1));
+            current_delay = std::cmp::min(current_delay * 2, Duration::from_secs(2));
         }
+    }
+
+    // Fungsi Failover: Pindah ke server berikutnya di daftar known_servers
+    fn failover_round_robin(&mut self) {
+        // Cari index server saat ini di daftar
+        // Catatan: current_leader_url mungkin hasil redirect dinamis yang tidak ada di list awal.
+        // Jika tidak ada di list, kita mulai dari awal (index 0).
+        let index = self.known_servers.iter().position(|r| r == &self.current_leader_url).unwrap_or(0);
+        
+        let next_index = (index + 1) % self.known_servers.len();
+        let next_server = self.known_servers[next_index].clone();
+        
+        if self.verbose {
+            println!("[Failover] Node mati/error. Mencoba node lain: {}", next_server);
+        }
+        self.current_leader_url = next_server;
     }
 
     pub fn get_current_leader(&self) -> &str {
         &self.current_leader_url
     }
-
-    // Fungsi ini tidak relevan lagi, return list kosong atau dummy
-    pub fn get_known_servers(&self) -> Vec<String> {
-        vec![self.current_leader_url.clone()] 
+    
+    // Kembalikan getter
+    pub fn get_known_servers(&self) -> &Vec<String> {
+        &self.known_servers
     }
 }

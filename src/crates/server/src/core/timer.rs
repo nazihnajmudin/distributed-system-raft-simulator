@@ -46,10 +46,11 @@ impl TimerImpl {
 
 impl RaftTimer for TimerImpl {
     fn reset_election_timer(&mut self) {
-        // Logic: rng.gen_range(...) + Instant::now()
         let (min, max) = self.election_interval_range;
         let random_ms = rand::thread_rng().gen_range(min..=max);
         self.next_election_time = Instant::now() + Duration::from_millis(random_ms);
+        // Uncomment untuk debug timer
+        // println!("Timer reset: {}ms", random_ms);
     }
 
     fn election_expired(&self) -> bool {

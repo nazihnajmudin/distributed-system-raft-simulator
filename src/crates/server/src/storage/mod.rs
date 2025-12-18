@@ -1,6 +1,6 @@
 pub mod sled_store;
 
-use std::fmt::Debug;
+use std::{collections::HashMap, fmt::Debug};
 
 use anyhow::Result;
 
@@ -44,4 +44,13 @@ pub trait StorageEngine: Send + Sync + Debug {
     
     fn get_kv(&self, key: &str) -> Result<Option<String>>;
     fn delete_kv(&self, key: &str) -> Result<()>;
+
+    fn get_all_kv(&self) -> Result<HashMap<String, String>>;
+
+    // [BARU] Manajemen Peers Persisten
+    // Menyimpan info peer (ID & Address) ke disk
+    fn save_peer(&self, node_id: u64, addr: String) -> Result<()>;
+    
+    // Mengambil semua peer yang tersimpan
+    fn get_peers(&self) -> Result<HashMap<u64, String>>;
 }

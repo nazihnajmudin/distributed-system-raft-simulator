@@ -1,4 +1,6 @@
 use anyhow::Result;
+use common::dto::ClientCmd;
+use tokio::sync::oneshot;
 
 use crate::core::node::RaftNode;
 use crate::network::grpc::client::RaftClient;
@@ -23,51 +25,51 @@ pub trait MembershipHandler {
 
 impl MembershipHandler for RaftNode {
     async fn handle_join_request(&self, node_id: u64, address: String) -> Result<bool> {
+        // 1. Cek Leadership
+        // Kita gunakan scope block agar lock segera dilepas
         let is_leader = {
-            let state = self.state.lock().await;
-            state.is_leader()
+            self.state.lock().await.is_leader()
         };
 
         if !is_leader {
+            // Idealnya return false atau redirect, 
+            // tapi untuk simplicity return false agar node baru retry connect
             return Ok(false);
         }
 
-        println!("Leader menerima Join Request dari Node {} ({})", node_id, address);
-        
-        // 1. Update Logical State (Memory)
+        // Cek apakah node sudah ada (untuk menghindari duplikasi log)
         {
-            let mut state = self.state.lock().await;
-            if !state.peers.contains(&node_id) {
-                state.peers.insert(node_id);
-                // Init replication index untuk node baru
-                let last_idx = self.storage.last_log_index()?;
-                state.next_index.insert(node_id, last_idx + 1);
-                state.match_index.insert(node_id, 0);
+            let state = self.state.lock().await;
+            if state.peers.contains(&node_id) {
+                return Ok(true); // Sudah member, return success
             }
         }
 
-        // 2. Update Connection Map (DashMap) - Dynamic Membership
-        if !self.peers.contains_key(&node_id) {
-            println!("Menambahkan koneksi gRPC baru ke Node {}...", node_id);
-            
-            // Connect async, jika gagal kita return false agar node baru retry nanti
-            match RaftClient::connect(address.clone()).await {
-                Ok(client) => {
-                    self.peers.insert(node_id, client);
-                    println!("Node {} berhasil ditambahkan ke cluster peers.", node_id);
-                },
-                Err(e) => {
-                    println!("Gagal connect ke Node baru {}: {}", address, e);
-                    // Kita bisa return true karena logic state sudah update, 
-                    // connection akan dicoba lagi nanti saat heartbeat loop di RaftNode::new() (jika restart)
-                    // TAPI untuk runtime sekarang, replication ke node ini akan gagal sampai koneksi berhasil.
-                    // DashMap memudahkan kita untuk insert kapan saja.
-                    return Ok(false); 
-                }
+        println!("Leader memproses Join Node {} ({}). Mengajukan Config Change...", node_id, address);
+
+        // 2. Buat Command "config_add"
+        // Kita manfaatkan struct ClientCmd yang sudah ada.
+        // Op: "config_add", Key: Node ID, Value: Address
+        let cmd = ClientCmd {
+            op: "config_add".to_string(),
+            key: node_id.to_string(),
+            value: Some(address),
+        };
+
+        // 3. Propose Log ke Cluster
+        // Kita butuh channel dummy karena propose butuh channel untuk reply ke client
+        let (tx, _rx) = oneshot::channel();
+        
+        // Panggil propose (ini akan append log & trigger replication ke semua follower)
+        // Jika propose berhasil masuk log, kita anggap join initiated sukses.
+        // Node baru akan efektif menjadi member setelah log ini 'committed' & 'applied'.
+        match self.propose(cmd, tx).await {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                println!("Gagal propose config change: {}", e);
+                Ok(false)
             }
         }
-
-        Ok(true)
     }
 
     async fn add_node_to_cluster(&self, _node_id: u64, _address: String) -> Result<()> {

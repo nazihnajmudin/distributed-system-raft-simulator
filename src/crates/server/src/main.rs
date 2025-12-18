@@ -33,6 +33,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Starting Raft Node {} at {}", config.node_id, config.node_addr);
     println!("Peers: {:?}", config.peers);
     println!("Data Dir: {}", config.data_dir);
+    println!("Election Timeout Info: min: {}ms, max: {}ms", config.election_timeout_min, config.election_timeout_max);
+    println!("Heartbeat Interval: {}ms", config.heartbeat_interval);
 
     // 2. Init Storage (Sled)
     let storage = Box::new(DiskStorage::new(&config.data_dir)?);
@@ -45,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 4. Init RaftNode
     // Kita butuh clone event_tx untuk diberikan ke Node
-    let node = RaftNode::new(config.clone(), storage.clone(), event_tx.clone()).await?;
+    let node = RaftNode::new(config.clone(), storage.clone(), event_tx.clone(), monitor_tx.clone()).await?;
 
     // 5. Apply Network Chaos (DIHAPUS/DISABLE sementara sesuai rencana Task 4.1)
     // Chaos logic akan dipindahkan terpusat ke Manager via Docker Exec.

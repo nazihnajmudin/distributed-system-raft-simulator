@@ -28,7 +28,9 @@ pub fn app(node: Arc<RaftNode>) -> Router {
         
         // Endpoint Admin
         .route("/admin/join", post(handle_admin_join))
-        
+        .route("/status", get(handle_status)) // [BARU]
+        .route("/debug/raft_logs", get(handle_debug_raft_logs)) 
+        .route("/debug/kv", get(handle_debug_kv))
         .layer(Extension(node))
 }
 
@@ -164,4 +166,76 @@ async fn handle_admin_join(
         "status": "initiated",
         "target": target_leader_addr
     }))
+}
+
+async fn handle_status(Extension(node): Extension<Arc<RaftNode>>) -> Json<serde_json::Value> {
+    let state = node.state.lock().await;
+    Json(serde_json::json!({
+        "role": format!("{:?}", state.role), // "Leader", "Follower"
+        "term": state.current_term,
+        "id": node.id
+    }))
+}
+
+// Handler: Ambil seluruh Raft Log (Warning: Berat jika log jutaan, tapi oke untuk simulator)
+async fn handle_debug_raft_logs(
+    Extension(node): Extension<Arc<RaftNode>>,
+) -> Json<serde_json::Value> {
+    // Kita akses storage langsung
+    // Asumsi: Anda menambahkan method `get_all_logs` di trait StorageEngine
+    // atau kita iterate manual jika menggunakan Sled. 
+    // Untuk simplifikasi, kita ambil info index dulu.
+    
+    // Idealnya StorageEngine punya method scan/iter. 
+    // Jika tidak, kita bisa return metadata saja atau implementasi scan sederhana.
+    // Di sini kita coba ambil last 50 logs agar aman.
+    
+    let last_index = node.storage.last_log_index().unwrap_or(0);
+    let start_index = last_index.saturating_sub(50).max(1); // Ambil 50 terakhir
+    
+    let mut logs = Vec::new();
+    for i in start_index..=last_index {
+        if let Ok(Some(bytes)) = node.storage.get_log(i) {
+            // Decode protobuf log entry agar bisa dibaca manusia
+            use crate::network::grpc::raft_proto::LogEntry;
+            use prost::Message;
+            
+            if let Ok(entry) = LogEntry::decode(&bytes[..]) {
+                // Try decode command string
+                let cmd_str = String::from_utf8(entry.command).unwrap_or("BINARY".to_string());
+                logs.push(serde_json::json!({
+                    "index": entry.index,
+                    "term": entry.term,
+                    "type": entry.entry_type,
+                    "command": cmd_str
+                }));
+            }
+        }
+    }
+    
+    Json(serde_json::json!(logs))
+}
+
+// Handler: Ambil seluruh isi Key-Value Store
+async fn handle_debug_kv(
+    Extension(node): Extension<Arc<RaftNode>>,
+) -> Json<serde_json::Value> {
+    // Kita butuh akses ke State Machine.
+    // Karena State Machine ada di memori (RaftState) atau di Storage (Sled),
+    // Kita asumsikan Sled digunakan untuk menyimpan KV data juga (Tree khusus).
+    
+    // Jika State Machine Anda ada di Memory (HashMap di RaftState):
+    // let state = node.state.lock().await;
+    // return Json(json!(state.kv_store)); 
+    
+    // JIKA Task 2.x Anda menyimpan KV di Sled:
+    // Anda perlu expose method `scan_all_kv()` di StorageEngine.
+    // Untuk saat ini, mari kita anggap kita bisa membaca KV dari StorageEngine
+    // atau node memiliki method `debug_get_all_kv()`.
+    
+    // IMPLEMENTASI SEMENTARA (Mock atau Real call):
+    match node.storage.get_all_kv() { // <-- Anda perlu implementasi ini di StorageTrait
+        Ok(kv_map) => Json(serde_json::json!(kv_map)),
+        Err(e) => Json(serde_json::json!({"error": e.to_string()}))
+    }
 }

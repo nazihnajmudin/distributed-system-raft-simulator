@@ -9,12 +9,6 @@ use std::collections::HashMap;
 pub struct NodesWidget;
 
 impl NodesWidget {
-    /// Render widget daftar nodes dengan status real-time
-    /// param f: Frame untuk rendering
-    /// param area: Area untuk widget
-    /// param nodes: Daftar status nodes dari Docker
-    /// param selected: Index node yang dipilih untuk operations
-    /// param stats: Statistik monitoring per node
     pub fn render(
         f: &mut Frame,
         area: Rect,
@@ -22,7 +16,6 @@ impl NodesWidget {
         selected: usize,
         stats: &HashMap<String, NodeStatistics>,
     ) {
-        // TODO: Buat daftar items untuk list widget dengan status colors
         let items: Vec<ListItem> = nodes
             .iter()
             .enumerate()
@@ -33,39 +26,33 @@ impl NodesWidget {
                     _ => Color::Yellow,
                 };
                 
-                // TODO: Ambil statistik monitoring jika ada
-                let monitoring_info = stats.get(&node.name)
-                    .map(|s| format!(" | Events: {} | Last: {}s ago", 
-                        s.total_events,
-                        Self::seconds_ago(s.last_seen)))
-                    .unwrap_or_default();
+                // [BARU] Coloring Role
+                let role_style = match node.role.as_str() {
+                    "Leader" => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                    "Candidate" => Style::default().fg(Color::Yellow),
+                    "Follower" => Style::default().fg(Color::Gray),
+                    _ => Style::default().fg(Color::DarkGray),
+                };
                 
-                let ip_display = node.ip_address.clone().unwrap_or_else(|| "N/A".to_string());
-                let content = format!(
-                    "{} | {} | Ports: {}{}",
-                    node.name,
-                    node.status,
-                    ip_display,
-                    monitoring_info
-                );
+                // [BARU] Monitoring Info
+                let role_info = format!("Role: {:<10} | Term: {:<3}", node.role, node.term);
+
+                let content = Line::from(vec![
+                    Span::styled(format!("{:<15}", node.name), Style::default().fg(status_color)),
+                    Span::raw(" | "),
+                    Span::styled(format!("{:<10}", node.status), Style::default().fg(status_color)),
+                    Span::raw(" | "),
+                    Span::styled(role_info, role_style),
+                    Span::raw(format!(" | IP: {}", node.ip_address.clone().unwrap_or("N/A".into()))),
+                ]);
                 
-                ListItem::new(content).style(Style::default().fg(status_color))
+                ListItem::new(content)
             })
             .collect();
         
-        // TODO: Render list dengan highlight untuk selected item (untuk operations)
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .title("Raft Nodes (s=start, S=stop, r=restart)")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
-            )
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD)
-            )
+            .block(Block::default().title("Raft Nodes (v: View Logs)").borders(Borders::ALL))
+            .highlight_style(Style::default().bg(Color::DarkGray))
             .highlight_symbol("> ");
         
         let mut state = ListState::default();
@@ -120,6 +107,7 @@ impl EventsWidget {
                     EventType::StateChange => Color::Yellow,     // Raft state changes
                     EventType::Heartbeat => Color::Green,       // Heartbeat messages
                     EventType::Election => Color::Magenta,      // Leader election
+                    _ => Color::White
                 };
                 
                 // TODO: Format timestamp untuk readability

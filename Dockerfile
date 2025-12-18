@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y protobuf-compiler libprotobuf-dev
 COPY src/ .
 
 # Build
-RUN cargo build --release
+RUN RUSTFLAGS="-A warnings" cargo build --release
 
 # Stage 2: Runtime
 # [FIX] Ganti dari 'debian:bookworm-slim' ke 'ubuntu:24.04'

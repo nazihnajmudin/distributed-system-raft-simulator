@@ -33,10 +33,17 @@ impl RaftService for RaftServiceManager {
     ) -> Result<Response<VoteResponse>, Status> {
         let req = request.into_inner();
         
+        // [LOGGING PENTING: Pintu Masuk]
+        println!("[GRPC INCOMING] VoteRequest dari Node {} (Term {})", req.candidate_id, req.term);
+
         // Teruskan ke ElectionLogic di core/consensus/election.rs
         match self.node.handle_request_vote(req).await {
-            Ok(resp) => Ok(Response::new(resp)),
+            Ok(resp) => {
+                println!("[GRPC SUCCESS] VoteResponse dikirim balik");
+                Ok(Response::new(resp))
+            },
             Err(e) => {
+                println!("[GRPC ERROR] Handle Vote Gagal: {}", e);
                 println!("Error handling RequestVote: {}", e);
                 Err(Status::internal(e.to_string()))
             }
@@ -49,11 +56,14 @@ impl RaftService for RaftServiceManager {
     ) -> Result<Response<AppendEntriesResponse>, Status> {
         let req = request.into_inner();
         
+        // [LOGGING PENTING]
+        println!("[GRPC INCOMING] AppendEntries dari Node {}", req.leader_id); // Uncomment jika perlu debug heartbeat
+
         // Logika Heartbeat vs Data Log sudah dihandle di dalam handle_append_entries
         match self.node.handle_append_entries(req).await {
             Ok(resp) => Ok(Response::new(resp)),
             Err(e) => {
-                println!("Error handling AppendEntries: {}", e);
+                println!("[GRPC ERROR] Handle AE Gagal: {}", e);
                 Err(Status::internal(e.to_string()))
             }
         }

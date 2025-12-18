@@ -1208,10 +1208,12 @@ name = "manager"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum 0.7.9",
  "bollard",
  "clap",
  "common",
  "crossterm",
+ "futures-util",
  "ratatui",
  "reqwest",
  "serde",
@@ -1942,6 +1944,7 @@ dependencies = [
  "dashmap",
  "prost",
  "rand",
+ "reqwest",
  "serde",
  "serde_json",
  "sled",

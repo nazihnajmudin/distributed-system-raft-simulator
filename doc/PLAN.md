@@ -11,23 +11,26 @@ raft-simulator/
 │   │   │   ├── lib.rs
 │   │   │   ├── dto.rs              # Struct untuk REST API (Client <-> Server)
 │   │   │   └── events.rs           # Struct untuk Monitoring Stream (Server -> Manager)
-│   │   └── test/
+│   │   ├── test/
+│   │   └── Cargo.toml
 │   ├── client/                     # CLI Tool
 │   │   ├── src/
 │   │   │   ├── main.rs
-│   │   │   ├── http_client.rs      # Logika request & auto-redirect
+│   │   │   ├── http.rs             # Logika request & auto-redirect
 │   │   │   └── repl.rs             # Read-Eval-Print Loop UI
-│   │   └── test/
+│   │   ├── test/
+│   │   └── Cargo.toml
 │   ├── manager/                    # TUI Visualizer & Docker Orchestrator
 │   │   ├── src/
 │   │   │   ├── main.rs
-│   │   │   ├── docker_ops.rs       # Wrapper Bollard (Docker API)
+│   │   │   ├── docker.rs           # Wrapper Bollard (Docker API)
 │   │   │   ├── monitor.rs          # TCP Client listener
 │   │   │   └── ui/                 # Modul TUI (Ratatui)
 │   │   │       ├── mod.rs
 │   │   │       ├── app.rs          # State management UI
 │   │   │       └── widgets.rs      # Komponen gambar
-│   │   └── test/
+│   │   ├── test/
+│   │   └── Cargo.toml
 │   └── server/                     # Raft Node Implementation
 │       ├── src/
 │       │   ├── main.rs             # Setup Tokio, Chaos, & Service Spawning
@@ -40,8 +43,7 @@ raft-simulator/
 │       │   │   └── timer.rs        # Mengelola Tick Heartbeat & Timeout Election
 │       │   ├── storage/            # Persistence Layer
 │       │   │   ├── mod.rs
-│       │   │   ├── log_store.rs    # Raft Log (Append-only)
-│       │   │   └── machine.rs      # State Machine (KV Store)
+│       │   │   ├── sled_store.rs   # Persistent layer using Sled
 │       │   ├── consensus/          # Raft Algorithms
 │       │   │   ├── mod.rs
 │       │   │   ├── election.rs     # Timeout & Voting Logic
@@ -51,34 +53,35 @@ raft-simulator/
 │       │   │   ├── mod.rs
 │       │   │   ├── grpc.rs         # Internal (Raft)
 │       │   │   ├── rest.rs         # External (Client)
-│       │   │   └── streaming.rs    # Monitoring (Visualizer)
+│       │   │   └── monitor.rs      # Monitoring (Visualizer)
 │       │   └── utils/
+│       │       ├── mod.rs
 │       │       └── chaos.rs        # Wrapper `tc` command
-│       └── test/
+│       ├── test/
+│       └── Cargo.toml
 └── docker-compose.yml
 ```
 
 # Pembagian Tugas Role:
 
-## A. Data and Network
+## A. Data and Network (Wafi)
 - client-server rest API
 - server-server gRPC !!!
 - server-server heartbeat !!!
 - format message !!!
 - storage and log !!!
 
-## B. Raft Logic
+## B. Raft Logic (Nazih)
 - consensus logic: election, replication
 - membership change react: apa yang dilakukan node ketika baru bangun
 - leader-follower scheme: kalau ada request ke follower, tolak dan kasih address leader. 
 
-## C. Client and Manager
+## C. Client and Manager (Lukas)
 - client CLI, redirection logic
 - manager-servers connection
 - setup docker
 - manager TUI
 - membership change manipulation: add/remove node, activate/deactivate node
-
 
 # Milestones
 

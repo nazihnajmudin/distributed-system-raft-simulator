@@ -2,47 +2,69 @@ syntax = "proto3";
 
 package raft;
 
-// Service utama komunikasi antar node Raft
+// Service internal komunikasi antar Node Raft
 service RaftService {
-  // Dipanggil oleh Candidate saat meminta vote (Leader Election)
-  rpc RequestVote (VoteRequest) returns (VoteResponse);
-  
-  // Dipanggil oleh Leader untuk:
-  // 1. Replikasi log entry ke follower
-  // 2. Heartbeat (jika entries kosong)
-  rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
+    // RequestVote: Candidate meminta vote dari peer
+    rpc RequestVote (VoteRequest) returns (VoteResponse);
+
+    // AppendEntries: Leader mengirim log atau heartbeat
+    rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
+
+    // JoinCluster: Node baru meminta masuk ke cluster (ke Leader)
+    rpc JoinCluster (JoinRequest) returns (JoinResponse);
 }
 
-// --- Message Structures ---
-
+// Pesan untuk meminta vote dalam pemilihan leader Raft
 message VoteRequest {
-  uint64 term = 1;          // Term kandidat saat ini
-  uint64 candidate_id = 2;  // ID node yang meminta vote
-  uint64 last_log_index = 3;// Index log terakhir kandidat
-  uint64 last_log_term = 4; // Term log terakhir kandidat
+    uint64 term = 1;            // Term kandidat
+    uint64 candidate_id = 2;    // ID kandidat
+    uint64 last_log_index = 3;  // Index log terakhir kandidat
+    uint64 last_log_term = 4;   // Term log terakhir kandidat
+    uint64 sender_id = 10;      // ID Pengirim Eksplisit
 }
 
+// Respons terhadap permintaan vote
 message VoteResponse {
-  uint64 term = 1;          // Current term, supaya kandidat bisa update diri sendiri
-  bool vote_granted = 2;    // True jika vote diberikan
+    uint64 term = 1;        // Term terkini dari voter
+    bool vote_granted = 2;  // True jika vote diberikan
 }
 
+// Entry log dalam state machine Raft
 message LogEntry {
-  uint64 term = 1;          // Term saat entry ini dibuat
-  uint64 index = 2;         // Index log (posisi di array/storage)
-  string command = 3;       // Command dari client (JSON string: "set key val")
+    uint64 index = 1;       // Index log entry
+    uint64 term = 2;        // Term ketika entry dibuat
+    bytes command = 3;      // Serialized command (e.g., SET A 10) -> bytes to support bincode/generic data
+    string entry_type = 4;  // "COMMAND" atau "CONFIG_CHANGE"
 }
 
+// Pesan untuk append entries (log replication atau heartbeat)
 message AppendEntriesRequest {
-  uint64 term = 1;          // Term leader
-  uint64 leader_id = 2;     // ID leader (agar follower bisa redirect client)
-  uint64 prev_log_index = 3;// Index log entry tepat sebelum yang baru
-  uint64 prev_log_term = 4; // Term log entry tepat sebelum yang baru
-  repeated LogEntry entries = 5; // Log entries untuk disimpan (kosong = heartbeat)
-  uint64 leader_commit = 6; // Index log yang sudah di-commit oleh leader
+    uint64 term = 1;                // Term leader
+    uint64 leader_id = 2;           // ID leader (agar follower bisa redirect client)
+    uint64 prev_log_index = 3;      // Index log sebelum entries baru
+    uint64 prev_log_term = 4;       // Term log di prev_log_index
+    uint64 leader_commit = 5;       // Commit index leader
+    repeated LogEntry entries = 6;  // Log entries kosong untuk heartbeat
+    uint64 sender_id = 10;          // ID Pengirim Eksplisit
 }
 
+// Respons terhadap permintaan append entries
 message AppendEntriesResponse {
-  uint64 term = 1;          // Current term, untuk leader update jika dia tertinggal
-  bool success = 2;         // True jika follower punya log yang cocok dengan prev_log_index
+    uint64 term = 1;            // Term terkini follower
+    bool success = 2;           // True jika prev_log_index/term cocok
+    uint64 conflict_index = 3;  // Optimasi: Index konflik jika success false
+    uint64 conflict_term = 4;   // Optimasi: Term konflik
+}
+
+// Permintaan node baru untuk bergabung dengan cluster
+message JoinRequest {
+    string node_id = 1;         // ID node baru (e.g., "node-5")
+    string node_address = 2;    // Alamat gRPC node baru (e.g., "http://node-5:50051")
+}
+
+// Respons terhadap permintaan join cluster
+message JoinResponse {
+    bool success = 1;                   // True jika leader menerima
+    string leader_hint = 2;             // Jika salah alamat, kasih tahu siapa leader asli
+    repeated string current_config = 3; // Daftar peer terkini
 }

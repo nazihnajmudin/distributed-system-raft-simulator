@@ -1,0 +1,124 @@
+# version: '3.8'
+
+x-node-defaults: &node-defaults
+  build: .
+  image: raft-simulator
+  command: ["server"]
+  cap_add:
+    - NET_ADMIN # Required for 'tc' chaos
+  networks:
+    - cluster-net
+  environment:
+    - RUST_LOG=info
+
+services:
+  # Node 1-4 (Active by default)
+  node-1:
+    <<: *node-defaults
+    hostname: node-1
+    volumes:
+      - ./data/node-1:/app/data
+    environment:
+      - NODE_ID=node-1
+      - HTTP_PORT=3000
+      - GRPC_PORT=50051
+
+  node-2:
+    <<: *node-defaults
+    hostname: node-2
+    volumes:
+      - ./data/node-2:/app/data
+    environment:
+      - NODE_ID=node-2
+      - HTTP_PORT=3000
+      - GRPC_PORT=50051
+
+  node-3:
+    <<: *node-defaults
+    hostname: node-3
+    volumes:
+      - ./data/node-3:/app/data
+    environment:
+      - NODE_ID=node-3
+      - HTTP_PORT=3000
+      - GRPC_PORT=50051
+
+  node-4:
+    <<: *node-defaults
+    hostname: node-4
+    volumes:
+      - ./data/node-4:/app/data
+    environment:
+      - NODE_ID=node-4
+      - HTTP_PORT=3000
+      - GRPC_PORT=50051
+
+  node-5:
+    <<: *node-defaults
+    hostname: node-5
+    volumes:
+      - ./data/node-5:/app/data
+    environment:
+      - NODE_ID=node-5
+      
+  node-6:
+    <<: *node-defaults
+    hostname: node-6
+    volumes:
+      - ./data/node-6:/app/data
+    environment:
+      - NODE_ID=node-6
+      
+  node-7:
+    <<: *node-defaults
+    hostname: node-7
+    volumes:
+      - ./data/node-7:/app/data
+    environment:
+      - NODE_ID=node-7
+      
+  node-8:
+    <<: *node-defaults
+    hostname: node-8
+    volumes:
+      - ./data/node-8:/app/data
+    environment:
+      - NODE_ID=node-8
+      
+  node-9:
+    <<: *node-defaults
+    hostname: node-9
+    volumes:
+      - ./data/node-9:/app/data
+    environment:
+      - NODE_ID=node-9
+  
+  node-10:
+    <<: *node-defaults
+    hostname: node-10
+    volumes:
+      - ./data/node-10:/app/data
+    environment:
+      - NODE_ID=node-10
+
+  manager:
+    image: raft-simulator
+    command: ["manager"]
+    ports:
+      - "8080:8080" # UI/Monitor Port - excluded from chaos
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock # Access host docker
+      - ./docker-compose.yml:/usr/local/bin/docker-compose.yml
+    # Untuk TUI
+    stdin_open: true # setara dengan flag -i (interactive)
+    tty: true        # setara dengan flag -t (pseudo-tty)
+    networks:
+      - cluster-net
+    depends_on:
+      - node-1
+    cap_add:
+      - NET_ADMIN # Required for 'tc' rules on manager side
+
+networks:
+  cluster-net:
+    driver: bridge

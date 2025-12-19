@@ -1,7 +1,18 @@
 [package]
 name = "manager"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
 common = { path = "../common" }
+tokio = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+bollard = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+clap = { workspace = true }
+futures-util = {workspace = true }
+axum = { workspace = true }

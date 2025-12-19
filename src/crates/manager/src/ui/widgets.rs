@@ -46,7 +46,7 @@ impl NodesWidget {
                 };
                 
                 // 3. Format informasi role dan term
-                let role_info = format!("Role: {:<10} | Term: {:<3}", node.role, node.term);
+                let role_info = format!("Role: {:<12} | Term: {:<3}", node.role, node.term);
 
                 let content = Line::from(vec![
                     Span::styled(format!("{:<15}", node.name), Style::default().fg(status_color)),

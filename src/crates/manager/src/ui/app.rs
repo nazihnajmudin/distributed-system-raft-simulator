@@ -299,10 +299,22 @@ impl App {
                     },
 
                     // 3. Operasi chaos engineering
-                    KeyCode::Char('l') => {
+                    KeyCode::Char('d') => {
                         if let Some(node) = self.get_selected_node() {
                             let id = self.extract_node_id(&node.name);
                             let _ = self.docker.inject_latency(id, 500).await;
+                        }
+                    },
+                    // Network Chaos (untuk demonstrasi)
+                    KeyCode::Char('l') => {
+                        if let Some(node) = self.get_selected_node() {
+                            let id = self.extract_node_id(&node.name);
+                            let docker = self.docker.clone();
+                            tokio::spawn(async move {
+                                if let Err(e) = docker.inject_extreme_chaos(id).await {
+                                    eprintln!("Gagal inject chaos: {}", e);
+                                }
+                            });
                         }
                     },
                     KeyCode::Char('r') => {
@@ -376,7 +388,7 @@ impl App {
 
                 widgets::NodesWidget::render(f, chunks[0], &self.node_statuses, self.selected_node, &self.node_stats);
                 
-                let help_text = "q:Quit | n:New | s:Start | x:Stop | l:Latency | r:Reset | v:Logs | K:KVlook | L:RaftLog";
+                let help_text = "q:Quit | n:New | s:Start | x:Stop | l:Latency | d:delay | r:Reset | v:Logs | K:KVlook | L:RaftLog";
                 let status = ratatui::widgets::Paragraph::new(help_text)
                     .block(ratatui::widgets::Block::default().borders(ratatui::widgets::Borders::ALL));
                 f.render_widget(status, chunks[1]);

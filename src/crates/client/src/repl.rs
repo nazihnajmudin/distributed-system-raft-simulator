@@ -1,23 +1,40 @@
 use crate::http::RaftHttpClient;
-use common::dto::{ClientCmd}; // Hapus ClientResponse dari import jika tidak dipakai lagi di logic display
+use common::dto::ClientCmd;
 use std::io::{self, Write};
 use std::vec::Vec;
 
+/**
+ * REPL (Read-Eval-Print Loop) session untuk interaksi dengan cluster Raft
+ * Menyediakan command-line interface untuk mengirim command ke cluster
+ */
 pub struct ReplSession {
+    /// HTTP client untuk berkomunikasi dengan cluster
     client: RaftHttpClient,
+    /// Mode verbose untuk debugging
     verbose: bool,
 }
 
 impl ReplSession {
+    /**
+     * Membuat session REPL baru
+     * @param servers Daftar server untuk koneksi awal
+     * @param timeout_secs Timeout untuk request HTTP
+     * @param verbose Mode verbose logging
+     */
     pub fn new(servers: Vec<String>, timeout_secs: u64, verbose: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let client = RaftHttpClient::new(servers, timeout_secs, verbose)?;
         Ok(Self { client, verbose })
     }
     
+    /**
+     * Menjalankan loop utama REPL
+     */
     pub async fn run(&mut self) {
+        // 1. Tampilkan welcome message
         self.show_welcome();
         
         loop {
+            // 2. Tampilkan prompt
             self.print_prompt();
             
             let mut input = String::new();
@@ -26,22 +43,22 @@ impl ReplSession {
                     let input = input.trim();
                     if input.is_empty() { continue; }
                     
+                    // 3. Handle exit command
                     if input == "exit" || input == "quit" {
                         println!("Bye!");
                         break;
                     }
 
+                    // 4. Handle status command
                     if input == "status" {
                         self.show_status();
                         continue;
                     }
                     
+                    // 5. Parse dan eksekusi command
                     if let Some(cmd) = self.parse_command(input) {
-                        // [FIX] Menggunakan signature send_command yang baru
-                        // Memecah struct cmd menjadi parameter terpisah
                         match self.client.send_command(&cmd.op, &cmd.key, cmd.value).await {
                             Ok(data) => {
-                                // [FIX] Output sekarang langsung String datanya
                                 println!("✅ Success: {}", data);
                             },
                             Err(e) => {
@@ -57,6 +74,7 @@ impl ReplSession {
         }
     }
     
+    /// Menampilkan welcome message dan command help
     fn show_welcome(&self) {
         println!("=== Raft KV Client ===");
         println!("Commands:");
@@ -64,25 +82,31 @@ impl ReplSession {
         println!("  GET <key>");
         println!("  DEL <key>");
         println!("  APPEND <key> <val>");
-        println!("  STRLN <key>  (Check Length)"); // [BARU]
-        println!("  PING         (Health Check)");  // [BARU]
+        println!("  STRLN <key>  (Check Length)");
+        println!("  PING         (Health Check)");
         println!("  STATUS");
         println!("  EXIT");
         println!("Connected to cluster via: {:?}", self.client.get_known_servers());
     }
     
+    /// Menampilkan command prompt dengan leader saat ini
     fn print_prompt(&self) {
         print!("raft-cli [{}]> ", self.client.get_current_leader());
         io::stdout().flush().unwrap();
     }
     
+    /// Menampilkan status client saat ini
     fn show_status(&self) {
         println!("--- Client Status ---");
         println!("Current Leader: {}", self.client.get_current_leader());
-        // [FIX] get_known_servers sekarang sudah ada
         println!("Known Servers: {:?}", self.client.get_known_servers());
     }
 
+    /**
+     * Parse input string menjadi ClientCmd
+     * @param input String input dari pengguna
+     * @return ClientCmd jika parsing berhasil, None jika tidak valid
+     */
     fn parse_command(&self, input: &str) -> Option<ClientCmd> {
         let parts: Vec<&str> = input.split_whitespace().collect();
         if parts.is_empty() { return None; }
@@ -90,7 +114,7 @@ impl ReplSession {
         let op = parts[0].to_uppercase();
         
         match op.as_str() {
-            // Group 1: Butuh Key (GET, DEL, STRLN)
+            // Command yang hanya membutuhkan key
             "GET" | "DEL" | "STRLN" => {
                 if parts.len() < 2 { return None; }
                 Some(ClientCmd {
@@ -100,16 +124,16 @@ impl ReplSession {
                 })
             },
             
-            // Group 2: Tidak Butuh Key/Value (PING, STATUS)
+            // Command tanpa key/value
             "PING" => {
                 Some(ClientCmd {
                     op: "ping".to_string(),
-                    key: "".to_string(), // Dummy key
+                    key: "".to_string(),
                     value: None,
                 })
             },
             
-            // Group 3: Butuh Key & Value (SET, APPEND)
+            // Command yang membutuhkan key dan value
             "SET" | "APPEND" => {
                 if parts.len() < 3 { return None; }
                 let key = parts[1].to_string();

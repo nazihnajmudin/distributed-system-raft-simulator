@@ -1,5 +1,4 @@
 mod config;
-mod error;
 mod core;
 mod storage;
 mod consensus;
@@ -46,20 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (monitor_tx, monitor_rx) = mpsc::channel(100);
 
     // 4. Init RaftNode
-    // Kita butuh clone event_tx untuk diberikan ke Node
     let node = RaftNode::new(config.clone(), storage.clone(), event_tx.clone(), monitor_tx.clone()).await?;
 
-    // 5. Apply Network Chaos (DIHAPUS/DISABLE sementara sesuai rencana Task 4.1)
-    // Chaos logic akan dipindahkan terpusat ke Manager via Docker Exec.
-    // Node harus boot clean.
-
-    // 6. Spawn Monitor Client Task (Background)
+    // 5. Spawn Monitor Client Task (Background)
     let monitor_client = MonitorClient::new(config.manager_addr.clone(), monitor_rx);
     tokio::spawn(async move {
         monitor_client.run().await;
     });
 
-    // 7. Spawn gRPC Server Task (Background)
+    // 6. Spawn gRPC Server Task (Background)
     let grpc_node = node.clone();
     let grpc_addr = config.node_addr.parse::<SocketAddr>()?;
     let raft_service = RaftServiceManager::new(grpc_node.clone()); 
@@ -73,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .expect("gRPC Server failed");
     });
 
-    // 8. Spawn HTTP Server Task (Background)
+    // 7. Spawn HTTP Server Task (Background)
     let http_node = node.clone();
     let http_addr = config.http_addr.parse::<SocketAddr>()?;
     tokio::spawn(async move {
@@ -83,8 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         axum::serve(listener, app).await.unwrap();
     });
 
-    // 9. Run Main Raft Loop (Blocking Main Thread)
-    // Node akan memproses timer dan event channel di sini
+    // 8. Run Main Raft Loop (Blocking Main Thread)
     if let Err(e) = node.run(event_rx).await {
         eprintln!("Raft Node Error: {}", e);
     }

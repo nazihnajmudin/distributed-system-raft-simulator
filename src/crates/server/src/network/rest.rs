@@ -6,14 +6,14 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use anyhow::Result;
-use crate::{core::node::{self, RaftNode}, network::grpc::{client::RaftClient, raft_proto::JoinRequest}};
+use crate::{core::node::{RaftNode}, network::grpc::{client::RaftClient, raft_proto::JoinRequest}};
 use crate::core::events::InternalEvent;
 use common::dto::{ClientCmd, ClientResponse, AdminJoinCmd};
 
 
 /**
- * Setup Router untuk HTTP Server
+ * Setup Router untuk HTTP REST API Server
+ * Menyediakan endpoint untuk client operations dan administrative tasks
  */
 pub fn app(node: Arc<RaftNode>) -> Router {
     Router::new()
@@ -23,17 +23,17 @@ pub fn app(node: Arc<RaftNode>) -> Router {
         .route("/strln/:key", get(handle_strln))
         
         // Endpoint Execute (Write & Complex Operations: Set, Del, Append, Strln)
-        // http.rs akan mengirim 'strln' dan 'append' ke sini via POST
         .route("/execute", post(handle_execute))    
         
         // Endpoint Admin
         .route("/admin/join", post(handle_admin_join))
-        .route("/status", get(handle_status)) // [BARU]
+        .route("/status", get(handle_status))
         .route("/debug/raft_logs", get(handle_debug_raft_logs)) 
         .route("/debug/kv", get(handle_debug_kv))
         .layer(Extension(node))
 }
 
+/// Handler untuk ping endpoint - basic health check
 async fn handle_ping() -> Json<ClientResponse> {
     Json(ClientResponse {
         success: true,
@@ -43,32 +43,41 @@ async fn handle_ping() -> Json<ClientResponse> {
     })
 }
 
-// [BARU] Handler STRLN: Hitung panjang di server
+/**
+ * Handler untuk operasi STRLN - menghitung panjang string di server
+ * Implementasi linearizable read dengan komputasi di server side
+ */
 async fn handle_strln(
     Path(key): Path<String>,
     Extension(node): Extension<Arc<RaftNode>>,
 ) -> Json<ClientResponse> {
-    // 1. Baca data secara konsisten (Linearizable Read)
+    // 1. Baca data dengan linearizable read untuk konsistensi
     match node.linearizable_read(&key).await {
         Ok(mut resp) => {
             if resp.success {
-                // 2. Hitung panjang string di Server
+                // 2. Hitung panjang string di server side
                 let len = match &resp.data {
                     Some(val) => val.len(),
                     None => 0, // Key tidak ada = panjang 0
                 };
-                // 3. Update data response dengan angka panjangnya
+                // 3. Update response dengan hasil komputasi
                 resp.data = Some(len.to_string());
             }
             Json(resp)
         },
         Err(e) => Json(ClientResponse {
-            success: false, data: None, error: Some(e.to_string()), leader_redirect: None,
+            success: false, 
+            data: None, 
+            error: Some(e.to_string()), 
+            leader_redirect: None,
         }),
     }
 }
 
-// Handler Read (GET) - Masih direct ke storage (Safe untuk Read)
+/**
+ * Handler untuk read operation (GET)
+ * Menggunakan linearizable read untuk menjamin konsistensi
+ */
 async fn handle_get_kv(
     Path(key): Path<String>,
     Extension(node): Extension<Arc<RaftNode>>,
@@ -84,21 +93,24 @@ async fn handle_get_kv(
     }
 }
 
-// Handler Write (SET, DEL, etc) - Via Event Loop
+/**
+ * Handler untuk write operations (SET, DEL, etc)
+ * Mengirim command ke Raft event loop untuk diproses secara terdistribusi
+ */
 async fn handle_execute(
     Extension(node): Extension<Arc<RaftNode>>,
     Json(cmd): Json<ClientCmd>,
 ) -> Json<ClientResponse> {
-    // 1. Buat channel untuk menerima balasan dari Main Loop
+    // 1. Buat oneshot channel untuk komunikasi async dengan Raft node
     let (tx, rx) = oneshot::channel();
 
-    // 2. Bungkus command ke dalam Event
+    // 2. Bungkus command menjadi InternalEvent
     let event = InternalEvent::ClientCommand {
         cmd,
-        tx, // Node akan menggunakan tx ini untuk mengirim balik ClientResponse
+        tx,
     };
 
-    // 3. Kirim ke Main Loop
+    // 3. Kirim event ke Raft main event loop
     if let Err(e) = node.event_tx.send(event).await {
         return Json(ClientResponse {
             success: false,
@@ -108,7 +120,7 @@ async fn handle_execute(
         });
     }
 
-    // 4. Tunggu balasan (Await response)
+    // 4. Tunggu response dari Raft node
     match rx.await {
         Ok(response) => Json(response),
         Err(_) => Json(ClientResponse {
@@ -120,6 +132,10 @@ async fn handle_execute(
     }
 }
 
+/**
+ * Handler untuk admin join command
+ * Memungkinkan node baru bergabung dengan cluster secara dinamis
+ */
 async fn handle_admin_join(
     Extension(node): Extension<Arc<RaftNode>>,
     Json(cmd): Json<AdminJoinCmd>,
@@ -127,31 +143,29 @@ async fn handle_admin_join(
     
     let target_leader_addr = cmd.leader_addr.clone();
     let my_node_id = node.id.to_string();
-    let my_addr = node.grpc_addr.clone(); // Alamat gRPC kita sendiri
+    let my_addr = node.grpc_addr.clone();
 
     println!("[Admin] Menginisiasi Join ke Leader: {}", target_leader_addr);
     let addr_for_task = target_leader_addr.clone();
 
-    // Spawn task agar HTTP request tidak blocking lama
+    // Spawn async task agar HTTP request tidak blocking
     tokio::spawn(async move {
-        // 1. Connect ke Leader Target
+        // 1. Connect ke target leader via gRPC
         match RaftClient::connect(addr_for_task.clone()).await {
             Ok(mut client) => {
-                // 2. Buat Request
+                // 2. Buat JoinRequest
                 let req = JoinRequest {
                     node_id: my_node_id,
                     node_address: my_addr,
                 };
 
-                // 3. Kirim RPC
+                // 3. Kirim RPC request
                 match client.send_join_cluster(req).await {
                     Ok(resp) => {
                         if resp.success {
                             println!("BERHASIL Join ke Cluster via {}", addr_for_task);
-                            // Logika tambahan nanti: Update config lokal
                         } else {
                             println!("DITOLAK Leader. Hint: {}", resp.leader_hint);
-                            // Idealnya: Retry ke leader_hint
                         }
                     },
                     Err(e) => println!("Gagal kirim RPC Join: {}", e),
@@ -161,47 +175,40 @@ async fn handle_admin_join(
         }
     });
     
-    // Return respons cepat ke Manager (bahwa proses sudah dimulai)
+    // Return immediate response bahwa proses sudah diinisiasi
     Json(json!({
         "status": "initiated",
         "target": target_leader_addr
     }))
 }
 
+/// Handler untuk mendapatkan status node saat ini
 async fn handle_status(Extension(node): Extension<Arc<RaftNode>>) -> Json<serde_json::Value> {
     let state = node.state.lock().await;
     Json(serde_json::json!({
-        "role": format!("{:?}", state.role), // "Leader", "Follower"
+        "role": format!("{:?}", state.role),
         "term": state.current_term,
         "id": node.id
     }))
 }
 
-// Handler: Ambil seluruh Raft Log (Warning: Berat jika log jutaan, tapi oke untuk simulator)
+/**
+ * Debug endpoint untuk melihat Raft logs
+ * Mengambil 50 log entries terakhir untuk debugging purposes
+ */
 async fn handle_debug_raft_logs(
     Extension(node): Extension<Arc<RaftNode>>,
 ) -> Json<serde_json::Value> {
-    // Kita akses storage langsung
-    // Asumsi: Anda menambahkan method `get_all_logs` di trait StorageEngine
-    // atau kita iterate manual jika menggunakan Sled. 
-    // Untuk simplifikasi, kita ambil info index dulu.
-    
-    // Idealnya StorageEngine punya method scan/iter. 
-    // Jika tidak, kita bisa return metadata saja atau implementasi scan sederhana.
-    // Di sini kita coba ambil last 50 logs agar aman.
-    
     let last_index = node.storage.last_log_index().unwrap_or(0);
-    let start_index = last_index.saturating_sub(50).max(1); // Ambil 50 terakhir
+    let start_index = last_index.saturating_sub(50).max(1);
     
     let mut logs = Vec::new();
     for i in start_index..=last_index {
         if let Ok(Some(bytes)) = node.storage.get_log(i) {
-            // Decode protobuf log entry agar bisa dibaca manusia
             use crate::network::grpc::raft_proto::LogEntry;
             use prost::Message;
             
             if let Ok(entry) = LogEntry::decode(&bytes[..]) {
-                // Try decode command string
                 let cmd_str = String::from_utf8(entry.command).unwrap_or("BINARY".to_string());
                 logs.push(serde_json::json!({
                     "index": entry.index,
@@ -216,25 +223,14 @@ async fn handle_debug_raft_logs(
     Json(serde_json::json!(logs))
 }
 
-// Handler: Ambil seluruh isi Key-Value Store
+/**
+ * Debug endpoint untuk melihat seluruh key-value store
+ * Menggunakan storage engine untuk membaca semua data
+ */
 async fn handle_debug_kv(
     Extension(node): Extension<Arc<RaftNode>>,
 ) -> Json<serde_json::Value> {
-    // Kita butuh akses ke State Machine.
-    // Karena State Machine ada di memori (RaftState) atau di Storage (Sled),
-    // Kita asumsikan Sled digunakan untuk menyimpan KV data juga (Tree khusus).
-    
-    // Jika State Machine Anda ada di Memory (HashMap di RaftState):
-    // let state = node.state.lock().await;
-    // return Json(json!(state.kv_store)); 
-    
-    // JIKA Task 2.x Anda menyimpan KV di Sled:
-    // Anda perlu expose method `scan_all_kv()` di StorageEngine.
-    // Untuk saat ini, mari kita anggap kita bisa membaca KV dari StorageEngine
-    // atau node memiliki method `debug_get_all_kv()`.
-    
-    // IMPLEMENTASI SEMENTARA (Mock atau Real call):
-    match node.storage.get_all_kv() { // <-- Anda perlu implementasi ini di StorageTrait
+    match node.storage.get_all_kv() {
         Ok(kv_map) => Json(serde_json::json!(kv_map)),
         Err(e) => Json(serde_json::json!({"error": e.to_string()}))
     }

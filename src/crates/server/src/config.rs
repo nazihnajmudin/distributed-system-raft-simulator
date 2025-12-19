@@ -1,6 +1,8 @@
 use clap::Parser;
 
-/// Konfigurasi CLI Arguments untuk Raft Node
+/**
+ * Konfigurasi CLI Arguments untuk Raft Node
+ */
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Args {
@@ -70,7 +72,7 @@ pub struct Config {
 impl Config {
     /// Memuat konfigurasi dari Args (CLI)
     pub fn from_args(args: Args) -> Self {
-        // Kita langsung mapping dari Args ke Config struct
+        // Mapping dari Args ke Config struct
         // Default values sudah ditangani oleh clap derive macro
         
         Self {
@@ -78,7 +80,7 @@ impl Config {
             node_addr: args.grpc_addr,
             http_addr: args.http_addr,
             
-            // Peers diambil dari flag berulang --peer. 
+            // Peers diambil dari flag berulang --peer
             // Jika kosong, berarti node sendirian (single node cluster start)
             peers: args.peers,
                 

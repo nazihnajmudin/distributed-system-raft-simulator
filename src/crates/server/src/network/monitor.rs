@@ -3,7 +3,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use common::events::MonitorEvent;
 use std::time::Duration;
-use anyhow::Result;
 
 /**
  * Client TCP yang berjalan di background pada setiap Server.

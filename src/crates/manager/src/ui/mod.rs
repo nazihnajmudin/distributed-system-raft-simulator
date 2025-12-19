@@ -3,11 +3,17 @@ pub mod widgets;
 
 pub use app::App;
 
-// [FIX] Tambahkan Clone
-#[derive(Clone)] 
+/**
+ * Konfigurasi untuk User Interface
+ * Mengatur perilaku visual dan performa tampilan
+ */
+#[derive(Clone)]
 pub struct UIConfig {
+    /// Interval refresh UI dalam milidetik
     pub refresh_rate_ms: u64,
+    /// Jumlah maksimum events yang ditampilkan di log
     pub max_events_display: usize,
+    /// Menggunakan warna dalam tampilan UI
     pub use_color: bool,
 }
 

@@ -3,33 +3,44 @@ use rand::Rng;
 use tokio::time::Instant;
 
 /**
- * Trait untuk mengelola Raft Timers
+ * Trait untuk mengelola timer dalam algoritma Raft
+ * Mengatur election timeout dan heartbeat interval
  */
 pub trait RaftTimer: Send + Sync + Debug {
     /// Mereset election timeout dengan nilai random (antara min dan max)
     /// Dipanggil saat menerima heartbeat valid atau memulai election baru
     fn reset_election_timer(&mut self);
 
-    /// Cek apakah election timeout sudah tercapai
+    /// Mengecek apakah election timeout sudah tercapai
     /// @return true jika timeout trigger
     fn election_expired(&self) -> bool;
 
-    /// Mereset heartbeat timer (untuk Leader)
+    /// Mereset heartbeat timer (hanya untuk Leader)
     fn reset_heartbeat_timer(&mut self);
 
-    /// Cek apakah saatnya mengirim heartbeat
+    /// Mengecek apakah saatnya mengirim heartbeat
     fn heartbeat_expired(&self) -> bool;
 }
 
+/**
+ * Implementasi konkret RaftTimer
+ * Menggunakan interval random untuk election timeout guna menghindari split vote
+ */
 #[derive(Debug)]
 pub struct TimerImpl {
-    election_interval_range: (u64, u64),// ms (min, max)
-    heartbeat_interval: u64,            // ms
-    next_election_time: Instant,
-    next_heartbeat_time: Instant,
+    election_interval_range: (u64, u64), // Rentang election timeout dalam ms (min, max)
+    heartbeat_interval: u64,             // Interval heartbeat dalam ms
+    next_election_time: Instant,         // Waktu election timeout berikutnya
+    next_heartbeat_time: Instant,        // Waktu heartbeat berikutnya
 }
 
 impl TimerImpl {
+    /**
+     * Membuat instance TimerImpl baru
+     * @param min_election Election timeout minimum dalam ms
+     * @param max_election Election timeout maksimum dalam ms
+     * @param heartbeat Heartbeat interval dalam ms
+     */
     pub fn new(min_election: u64, max_election: u64, heartbeat: u64) -> Self {
         let mut timer = Self {
             election_interval_range: (min_election, max_election),
@@ -38,7 +49,8 @@ impl TimerImpl {
             next_election_time: Instant::now() + Duration::from_millis(max_election),
             next_heartbeat_time: Instant::now() + Duration::from_millis(heartbeat),
         };
-        // Reset agar dapat nilai random pertama
+        
+        // Reset timer election dengan nilai random pertama
         timer.reset_election_timer();
         return timer;
     }
@@ -58,7 +70,6 @@ impl RaftTimer for TimerImpl {
     }
 
     fn reset_heartbeat_timer(&mut self) {
-        // Logic: interval + Instant::now()
         self.next_heartbeat_time = Instant::now() + Duration::from_millis(self.heartbeat_interval);
     }
 

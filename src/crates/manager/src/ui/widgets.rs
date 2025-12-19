@@ -5,10 +5,20 @@ use crate::docker::NodeStatus;
 use crate::ui::app::NodeStatistics;
 use std::collections::HashMap;
 
-/// Widget untuk menampilkan daftar nodes dan statusnya untuk cluster management
+/**
+ * Widget untuk menampilkan daftar nodes dan statusnya
+ */
 pub struct NodesWidget;
 
 impl NodesWidget {
+    /**
+     * Render daftar nodes dengan status dan informasi Raft
+     * @param f Frame untuk rendering
+     * @param area Area layout untuk widget
+     * @param nodes Daftar status node
+     * @param selected Index node yang sedang dipilih
+     * @param stats Statistik monitoring untuk setiap node
+     */
     pub fn render(
         f: &mut Frame,
         area: Rect,
@@ -16,6 +26,7 @@ impl NodesWidget {
         selected: usize,
         stats: &HashMap<String, NodeStatistics>,
     ) {
+        // 1. Buat list items dari setiap node
         let items: Vec<ListItem> = nodes
             .iter()
             .enumerate()
@@ -26,7 +37,7 @@ impl NodesWidget {
                     _ => Color::Yellow,
                 };
                 
-                // [BARU] Coloring Role
+                // 2. Warna untuk role Raft
                 let role_style = match node.role.as_str() {
                     "Leader" => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
                     "Candidate" => Style::default().fg(Color::Yellow),
@@ -34,7 +45,7 @@ impl NodesWidget {
                     _ => Style::default().fg(Color::DarkGray),
                 };
                 
-                // [BARU] Monitoring Info
+                // 3. Format informasi role dan term
                 let role_info = format!("Role: {:<10} | Term: {:<3}", node.role, node.term);
 
                 let content = Line::from(vec![
@@ -50,6 +61,7 @@ impl NodesWidget {
             })
             .collect();
         
+        // 4. Render list widget
         let list = List::new(items)
             .block(Block::default().title("Raft Nodes (v: View Logs)").borders(Borders::ALL))
             .highlight_style(Style::default().bg(Color::DarkGray))
@@ -61,9 +73,7 @@ impl NodesWidget {
         f.render_stateful_widget(list, area, &mut state);
     }
     
-    /// Convert timestamp ke "seconds ago" untuk monitoring display
-    /// param timestamp: Unix timestamp dalam milidetik
-    /// return: Jumlah detik yang lalu
+    /// Convert timestamp ke format "seconds ago"
     fn seconds_ago(timestamp: u64) -> u64 {
         use std::time::{SystemTime, UNIX_EPOCH};
         
@@ -76,44 +86,46 @@ impl NodesWidget {
     }
 }
 
-/// Widget untuk menampilkan events log dari nodes untuk real-time monitoring
+/**
+ * Widget untuk menampilkan events log dari nodes
+ */
 pub struct EventsWidget;
 
 impl EventsWidget {
-    /// Render widget events log dengan color coding berdasarkan event type
-    /// param f: Frame untuk rendering
-    /// param area: Area untuk widget
-    /// param events: Daftar monitor events dari nodes
-    /// param maxEvents: Jumlah maksimum events yang ditampilkan untuk performance
+    /**
+     * Render widget events log dengan color coding berdasarkan tipe event
+     * @param f Frame untuk rendering
+     * @param area Area layout untuk widget
+     * @param events Daftar monitor events
+     * @param max_events Jumlah maksimum events yang ditampilkan
+     */
     pub fn render(
         f: &mut Frame,
         area: Rect,
         events: &[MonitorEvent],
         max_events: usize,
     ) {
-        // TODO: Ambil events terbaru untuk performance
+        // 1. Ambil events terbaru untuk performance
         let recent_events = if events.len() > max_events {
             &events[events.len() - max_events..]
         } else {
             events
         };
         
-        // TODO: Buat list items dari events dengan color coding
+        // 2. Buat list items dengan color coding
         let items: Vec<ListItem> = recent_events
             .iter()
             .map(|event| {
                 let event_color = match event.event_type {
                     EventType::Log => Color::White,
-                    EventType::StateChange => Color::Yellow,     // Raft state changes
-                    EventType::Heartbeat => Color::Green,       // Heartbeat messages
-                    EventType::Election => Color::Magenta,      // Leader election
+                    EventType::StateChange => Color::Yellow,
+                    EventType::Heartbeat => Color::Green,
+                    EventType::Election => Color::Magenta,
                     _ => Color::White
                 };
                 
-                // TODO: Format timestamp untuk readability
+                // 3. Format timestamp dan pesan
                 let formatted_time = Self::format_timestamp(event.timestamp);
-                
-                // TODO: Extract message dari payload
                 let message = event.payload.get("message")
                     .and_then(|v| v.as_str())
                     .unwrap_or("<no message>");
@@ -130,6 +142,7 @@ impl EventsWidget {
             })
             .collect();
         
+        // 4. Render events list
         let events_list = List::new(items)
             .block(
                 Block::default()
@@ -141,40 +154,41 @@ impl EventsWidget {
         f.render_widget(events_list, area);
     }
     
-    /// Format unix timestamp ke human readable format
-    /// param timestamp: Unix timestamp dalam milidetik
-    /// return: Formatted time string
+    /// Format unix timestamp ke string yang lebih mudah dibaca
     fn format_timestamp(timestamp: u64) -> String {
         use std::time::{UNIX_EPOCH, Duration};
         
         let datetime = UNIX_EPOCH + Duration::from_millis(timestamp);
-        // Simplified formatting - dalam implementasi lengkap bisa gunakan chrono
         format!("{:?}", datetime).split('.').next().unwrap_or("").to_string()
     }
 }
 
-/// Widget untuk command input dan help untuk cluster management
+/**
+ * Widget untuk command input dan help
+ */
 pub struct CommandWidget;
 
 impl CommandWidget {
-    /// Render widget command input untuk membership change operations
-    /// param f: Frame untuk rendering
-    /// param area: Area untuk widget
-    /// param inputBuffer: Buffer input saat ini
-    /// param inputMode: Apakah sedang dalam mode input
+    /**
+     * Render widget command input untuk cluster operations
+     * @param f Frame untuk rendering
+     * @param area Area layout untuk widget
+     * @param input_buffer Buffer input saat ini
+     * @param input_mode Apakah sedang dalam mode input
+     */
     pub fn render(
         f: &mut Frame,
         area: Rect,
         input_buffer: &str,
         input_mode: bool,
     ) {
-        // TODO: Split area untuk input dan help
+        // 1. Split area untuk input dan help sections
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(3), Constraint::Min(0)])
             .split(area);
         
-        // TODO: Input field dengan style berdasarkan mode
+        // 2. Render input field
         let input_style = if input_mode {
             Style::default().fg(Color::Yellow)
         } else {
@@ -192,7 +206,7 @@ impl CommandWidget {
         
         f.render_widget(input, chunks[0]);
         
-        // TODO: Help text untuk cluster management operations
+        // 3. Render help text
         let help_text = vec![
             "=== Keyboard Shortcuts ===".to_string(),
             "Tab         - Switch tabs".to_string(),
@@ -225,20 +239,24 @@ impl CommandWidget {
     }
 }
 
-/// Widget untuk statistics dan dashboard monitoring
+/**
+ * Widget untuk statistics dan monitoring dashboard
+ */
 pub struct StatsWidget;
 
 impl StatsWidget {
-    /// Render widget statistics untuk cluster monitoring
-    /// param f: Frame untuk rendering
-    /// param area: Area untuk widget
-    /// param stats: Statistik per node untuk monitoring
+    /**
+     * Render widget statistics untuk cluster monitoring
+     * @param f Frame untuk rendering
+     * @param area Area layout untuk widget
+     * @param stats Statistik per node
+     */
     pub fn render(
         f: &mut Frame,
         area: Rect,
         stats: &HashMap<String, NodeStatistics>,
     ) {
-        // TODO: Calculate summary statistics untuk cluster overview
+        // 1. Hitung statistik summary
         let total_nodes = stats.len();
         let connected_nodes = stats.values()
             .filter(|s| s.connection_status == "connected")
@@ -247,7 +265,7 @@ impl StatsWidget {
             .map(|s| s.total_events)
             .sum();
         
-        // TODO: Create summary text untuk dashboard
+        // 2. Buat teks summary
         let summary = vec![
             format!("Total Nodes: {}", total_nodes),
             format!("Connected: {}", connected_nodes),
@@ -257,7 +275,7 @@ impl StatsWidget {
             "=== Per Node Statistics ===".to_string(),
         ];
         
-        // TODO: Add per-node details untuk detailed monitoring
+        // 3. Tambahkan detail per node
         let mut details = summary;
         for (node_id, stat) in stats {
             details.push(format!(
@@ -269,6 +287,7 @@ impl StatsWidget {
             ));
         }
         
+        // 4. Render statistics widget
         let stats_widget = Paragraph::new(details.join("\n"))
             .block(
                 Block::default()

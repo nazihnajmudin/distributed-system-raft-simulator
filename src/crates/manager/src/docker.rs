@@ -223,11 +223,13 @@ impl DockerOps {
     }
 
     /// Menjalankan command di dalam container menggunakan Docker exec
-    async fn exec_cmd(&self, container_name: &str, cmd: Vec<&str>) -> Result<()> {
+    async fn exec_shell(&self, container_name: &str, command: &str) -> Result<()> {
         let config = CreateExecOptions {
-            cmd: Some(cmd),
+            cmd: Some(vec!["sh", "-c", command]),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
+            privileged: Some(true),
+            user: Some("root"),
             ..Default::default()
         };
 
@@ -238,22 +240,36 @@ impl DockerOps {
 
     /// Menambahkan latency jaringan ke node untuk simulasi chaos engineering
     pub async fn inject_latency(&self, node_id: u64, ms: u64) -> Result<()> {
-        let container = format!("{}-{}", self.node_prefix, node_id);
-        println!("[Chaos] Injecting {}ms latency to {}", ms, container);
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Chaos] Set latency {}ms untuk Node {} (Target Port 50051)", ms, node_id);
+
+        // Skrip Shell untuk konfigurasi TC (Traffic Control)
+        // 1. Hapus aturan lama (reset)
+        // 2. Buat PRIO qdisc (antrian prioritas) dengan handle 1:
+        //    - Band 0 (1:1): Default/Cepat
+        //    - Band 1 (1:2): Lambat
+        // 3. Tambahkan aturan Netem (Delay) di Band 1 (1:2)
+        // 4. Tambahkan Filter: Semua paket ke port 50051 masuk ke Band 1 (Lambat)
         
-        // 1. Reset existing rules
-        let _ = self.exec_cmd(&container, vec!["tc", "qdisc", "del", "dev", "eth0", "root"]).await;
-        
-        // 2. Add new latency rule
-        let ms_str = format!("{}ms", ms);
-        self.exec_cmd(&container, vec!["tc", "qdisc", "add", "dev", "eth0", "root", "netem", "delay", &ms_str]).await
+        let script = format!(
+            "tc qdisc del dev eth0 root || true && \
+             tc qdisc add dev eth0 root handle 1: prio && \
+             tc qdisc add dev eth0 parent 1:2 handle 20: netem delay {ms}ms && \
+             tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip dport 50051 0xffff flowid 1:2",
+            ms = ms
+        );
+
+        // Eksekusi di dalam container
+        self.exec_shell(&container_name, &script).await
     }
 
     /// Menghapus semua aturan chaos engineering dari node
     pub async fn reset_chaos(&self, node_id: u64) -> Result<()> {
-        let container = format!("{}-{}", self.node_prefix, node_id);
-        println!("[Chaos] Resetting network rules for {}", container);
-        self.exec_cmd(&container, vec!["tc", "qdisc", "del", "dev", "eth0", "root"]).await
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Chaos] Reset latency Node {}", node_id);
+        
+        let script = "tc qdisc del dev eth0 root || true";
+        self.exec_shell(&container_name, script).await
     }
 
     /// Mendapatkan stream logs real-time dari container

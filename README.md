@@ -59,5 +59,42 @@ sudo rm -rf data
 
 # Buka node logging manual
 ```bash
-docker logs raft-node-1
+docker logs raft-node-1 -f
+```
+
+# ping antar node
+```bash
+docker exec -it raft-node-1 ping raft-node-2
+```
+
+# Inject latency manual
+Menggunakan teknik Traffic Shaping dengan tc (Traffic Control) untuk memisahkan jalur:
+1. Jalur Raft (Port 50051): Kita buat macet/lambat.
+2. Jalur Lain (Port 3000, 8080, dll): Kita biarkan lancar (untuk Manager).
+```bash
+# Masuk ke shell container sebagai root (biasanya default sudah root)
+docker exec -it --privileged raft-node-1 sh -c "
+    # 1. Hapus aturan lama (reset agar bersih)
+    tc qdisc del dev eth0 root 2> /dev/null || true
+
+    # 2. Buat antrian Prioritas (PRIO) dengan 3 jalur (bands)
+    # Band 0: Prioritas Tinggi (Default System)
+    # Band 1: Prioritas Sedang
+    # Band 2: Prioritas Rendah
+    tc qdisc add dev eth0 root handle 1: prio
+
+    # 3. Tambahkan Delay 500ms hanya di Band 2 (parent 1:3)
+    tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 500ms
+
+    # 4. Buat Filter: Arahkan trafik tujuan Port 50051 (Raft RPC) ke Band 2 (Lambat)
+    # 'ip dport 50051' artinya Destination Port 50051
+    tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip dport 50051 0xffff flowid 1:3
+"
+# Tambahkan filter untuk ICMP (protokol 1) ke jalur lambat
+docker exec -it --privileged raft-node-1 tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip protocol 1 0xff flowid 1:3
+```
+
+reset ke normal
+```bash
+docker exec -it --privileged raft-node-1 tc qdisc del dev eth0 root
 ```

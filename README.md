@@ -15,6 +15,9 @@ Implementasi algoritma Raft Consensus dengan simulator berbasis Rust yang menduk
 
 ## Desain Arsitektur
 
+![Diagram Arsitektur](doc/diagram.jpg)
+*Sumber: Dokumen Pengembang*
+
 ### Komponen Sistem
 - **common**: Library shared definitions (DTO, events, protobuf)
 - **server**: Implementasi node Raft dengan gRPC untuk komunikasi internal dan REST untuk client
@@ -75,25 +78,32 @@ sudo rm -rf data
 
 ### Inject Network Latency
 ```bash
-docker exec -it --privileged raft-node-1 sh -c "
-  tc qdisc del dev eth0 root 2>/dev/null || true
+docker ps --filter "name=^raft-node-" --format "{{.Names}}" | while read container; do
+  docker exec --privileged "$container" sh -c "
+    # Reset qdisc dan persiapkan jalur
+    tc qdisc del dev eth0 root 2>/dev/null || true && \
+    
+    # Membuat PRIO qdisc (3 jalur)
+    tc qdisc add dev eth0 root handle 1: prio && \
+    
+    # Pasang netem dengan chaos untuk band 1:2 (delay, jitter, reorder, loss, duplikat, corrupt)
+    tc qdisc add dev eth0 parent 1:2 handle 20: netem delay 100ms 50ms reorder 8% corrupt 5% duplicate 2% 5% loss 5% && \
+    
+    # Filter untuk port 50051 agar masuk ke jalur 1:2
+    tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip dport 50051 0xffff flowid 1:2 && \
+    
+    # Filter untuk ICMP (protocol 1) agar masuk ke jalur 1:2 juga
+    tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip protocol 1 0xff flowid 1:2
+  "
+done
 
-  tc qdisc add dev eth0 root handle 1: prio
-  tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 500ms
-
-  # gRPC (TCP/UDP port 50051)
-  tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 \
-    match ip dport 50051 0xffff flowid 1:3
-
-  # ICMP (ping)
-  tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 \
-    match ip protocol 1 0xff flowid 1:3
-"
 ```
 
 ### Reset Network Configuration
 ```bash
-docker exec -it --privileged raft-node-1 tc qdisc del dev eth0 root
+docker ps --filter "name=^raft-node-" --format "{{.Names}}" | while read container; do
+  docker exec --privileged "$container" tc qdisc del dev eth0 root
+done
 ```
 
 ## Debugging dan Monitoring
@@ -108,17 +118,18 @@ docker exec -it raft-node-1 ping raft-node-2
 ```
 
 ### Manager Control Shortcuts
-| Shortcut | Action                          |
-|----------|---------------------------------|
-| `q`      | Quit manager                    |
-| `n`      | Create new node                 |
-| `s`      | Start stopped node              |
-| `x`      | Stop/down node                  |
-| `l`      | Inject latency on selected node |
-| `r`      | Reset latency on selected node  |
-| `v`      | View Docker logs                |
-| `K`      | View Key-Value store            |
-| `L`      | View Raft logs                  |
+| Shortcut | Action                                 |
+|----------|----------------------------------------|
+| `q`      | Quit manager                           |
+| `n`      | Create new node                        |
+| `s`      | Start stopped node                     |
+| `x`      | Stop/down node                         |
+| `l`      | Inject latency on selected node        |
+| `d`      | Inject latency (delay only but 500ms)  |
+| `r`      | Reset latency on selected node         |
+| `v`      | View Docker logs                       |
+| `K`      | View Key-Value store                   |
+| `L`      | View Raft logs                         |
 
 ### Client Commands
 ```bash
@@ -214,6 +225,15 @@ raft-simulator/
 | Ahmad Wafi Idzharulhaqq   | 13523131 |
 | Muhamad Nazih Najmudin    | 13523144 |
 | Lukas Raja Agripa         | 13523158 |
+
+## Tampilan Program
+| Dashboard | Removed Node | Client REPL |
+|-----------|--------------|-------------|
+| ![Dashboard](doc/tampilan_awal.png) | ![Removed](doc/tampilan_down.png) | ![REPL](doc/tampilan_client.png) |
+
+| KV Store Inspect | Raft Log Viewer | Log Viewer |
+|------------------|-----------------|------------|
+| ![KV Store](doc/tampilan_kv.png) | ![Raft Log](doc/tampilan_log.png) | ![Docker](doc/tampilan_docker_log.png) |
 
 ## Troubleshooting
 

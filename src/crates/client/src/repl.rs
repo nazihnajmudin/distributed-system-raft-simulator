@@ -59,10 +59,10 @@ impl ReplSession {
                     if let Some(cmd) = self.parse_command(input) {
                         match self.client.send_command(&cmd.op, &cmd.key, cmd.value).await {
                             Ok(data) => {
-                                println!("✅ Success: {}", data);
+                                println!("😎 Success: {}", data);
                             },
                             Err(e) => {
-                                println!("❌ Error: {}", e);
+                                println!("🤬 Error: {}", e);
                             }
                         }
                     } else {

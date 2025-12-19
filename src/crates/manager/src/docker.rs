@@ -241,7 +241,7 @@ impl DockerOps {
     /// Menambahkan latency jaringan ke node untuk simulasi chaos engineering
     pub async fn inject_latency(&self, node_id: u64, ms: u64) -> Result<()> {
         let container_name = format!("{}-{}", self.node_prefix, node_id);
-        println!("[Chaos] Set latency {}ms untuk Node {} (Target Port 50051)", ms, node_id);
+        println!("[Chaos] Set latency delay {}ms untuk Node {} (Target Port 50051)", ms, node_id);
 
         // Skrip Shell untuk konfigurasi TC (Traffic Control)
         // 1. Hapus aturan lama (reset)
@@ -260,6 +260,36 @@ impl DockerOps {
         );
 
         // Eksekusi di dalam container
+        self.exec_shell(&container_name, &script).await
+    }
+
+    // Menambahkan latency jaringan Chaos Komplit (Delay, Jitter, Loss, Dup, Corrupt, Reorder)
+    pub async fn inject_extreme_chaos(&self, node_id: u64) -> Result<()> {
+        let container_name = format!("{}-{}", self.node_prefix, node_id);
+        println!("[Chaos] Menerapkan CHAOS pada Node {} (Target Port 50051)", node_id);
+
+        // Komposisi Command Netem:
+        // delay 100ms 50ms  -> Delay rata-rata 100ms, variasi (jitter) +-50ms
+        // loss 5%           -> Paket hilang 5%
+        // duplicate 2% 5%   -> Duplikasi 2%, korelasi dengan paket sebelumnya 5%
+        // corrupt 5%        -> Paket rusak 5% (simulasi bad hardware/noise)
+        // reorder 8%        -> Urutan paket tertukar 8% (butuh delay untuk bekerja)
+        
+        let netem_cmd = "netem delay 100ms 50ms reorder 8% corrupt 5% duplicate 2% 5% loss 5%";
+
+        // Script TC:
+        // 1. Reset
+        // 2. Buat PRIO qdisc (3 jalur)
+        // 3. Pasang NETEM di jalur 1:2 (Band 1) dengan parameter di atas
+        // 4. Filter port 50051 masuk ke jalur 1:2
+        let script = format!(
+            "tc qdisc del dev eth0 root || true && \
+             tc qdisc add dev eth0 root handle 1: prio && \
+             tc qdisc add dev eth0 parent 1:2 handle 20: {} && \
+             tc filter add dev eth0 protocol ip parent 1:0 prio 1 u32 match ip dport 50051 0xffff flowid 1:2",
+            netem_cmd
+        );
+
         self.exec_shell(&container_name, &script).await
     }
 

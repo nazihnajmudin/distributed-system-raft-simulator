@@ -22,7 +22,7 @@ pub fn app(node: Arc<RaftNode>) -> Router {
         .route("/kv/:key", get(handle_get_kv))
         .route("/strln/:key", get(handle_strln))
         
-        // Endpoint Execute (Write & Complex Operations: Set, Del, Append, Strln)
+        // Endpoint Execute (Write & Complex Operations: Set, Del, Append)
         .route("/execute", post(handle_execute))    
         
         // Endpoint Admin
